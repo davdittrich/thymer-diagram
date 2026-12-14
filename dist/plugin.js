@@ -115,9 +115,7 @@ var plugins = (() => {
   }
   __name(linesFromBlock, "linesFromBlock");
   function unsupported(type, line) {
-    const err = new Error(`Line ${line}: unsupported ${type}`);
-    err.segmentType = type;
-    return err;
+    return new Error(`Line ${line}: unsupported ${type}`);
   }
   __name(unsupported, "unsupported");
   function segmentTypeAt(item) {
@@ -394,6 +392,25 @@ First error: ${firstError}`;
   }
   __name(drawPage, "drawPage");
 
+  // src/consent.js
+  var consentKey = /* @__PURE__ */ __name((origin) => `dg-consent:${origin}`, "consentKey");
+  function hasConsent(origin, memory) {
+    try {
+      return globalThis.localStorage.getItem(consentKey(origin)) === "1";
+    } catch {
+      return memory.has(origin);
+    }
+  }
+  __name(hasConsent, "hasConsent");
+  function rememberConsent(origin, memory) {
+    memory.add(origin);
+    try {
+      globalThis.localStorage.setItem(consentKey(origin), "1");
+    } catch {
+    }
+  }
+  __name(rememberConsent, "rememberConsent");
+
   // src/panel.js
   var AUTO_PREVIEW_MS = 800;
   var STARTER = "mermaid\ngraph LR\n  A --> B";
@@ -501,20 +518,8 @@ First error: ${firstError}`;
     const loopback = serverUrl !== null && isLoopbackUrl(serverUrl);
     let consented = false;
     const origin = serverUrl?.origin ?? "";
-    const readConsent = /* @__PURE__ */ __name(() => {
-      try {
-        return globalThis.localStorage.getItem(`dg-consent:${origin}`) === "1";
-      } catch {
-        return state.consentMemory.has(origin);
-      }
-    }, "readConsent");
-    const saveConsent = /* @__PURE__ */ __name(() => {
-      state.consentMemory.add(origin);
-      try {
-        globalThis.localStorage.setItem(`dg-consent:${origin}`, "1");
-      } catch {
-      }
-    }, "saveConsent");
+    const readConsent = /* @__PURE__ */ __name(() => hasConsent(origin, state.consentMemory), "readConsent");
+    const saveConsent = /* @__PURE__ */ __name(() => rememberConsent(origin, state.consentMemory), "saveConsent");
     const granted = /* @__PURE__ */ __name(() => loopback || consented, "granted");
     const setEditingEnabled = /* @__PURE__ */ __name((on) => {
       textarea.disabled = !on;
@@ -581,6 +586,7 @@ First error: ${firstError}`;
         openHash = null;
         showError(error);
         setEditingEnabled(false);
+        newBtn.disabled = false;
         return;
       }
       clearError();
@@ -672,6 +678,7 @@ First error: ${firstError}`;
         }
         try {
           await writeBlock(state.activeRecord, liveBlock, textarea.value);
+          openHash = sourceHash;
         } catch (err) {
           conflictBypass = true;
           showError(err.message);
@@ -817,21 +824,9 @@ First error: ${firstError}`;
         state.krokiUrl = this.getConfiguration().custom?.krokiUrl || DEFAULT_KROKI_URL;
       }, "refreshConfig");
       const consentFn = /* @__PURE__ */ __name(async (origin) => {
-        const key = `dg-consent:${origin}`;
-        let store = null;
-        try {
-          store = globalThis.localStorage;
-          if (store.getItem(key) === "1") return true;
-        } catch {
-          store = null;
-          if (state.consentMemory.has(origin)) return true;
-        }
+        if (hasConsent(origin, state.consentMemory)) return true;
         if (!globalThis.window?.confirm(`Send diagram text to ${origin}?`)) return false;
-        state.consentMemory.add(origin);
-        try {
-          store?.setItem(key, "1");
-        } catch {
-        }
+        rememberConsent(origin, state.consentMemory);
         return true;
       }, "consentFn");
       this.ui.injectCSS(panel_default);

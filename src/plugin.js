@@ -1,6 +1,7 @@
 import panelCss from './panel.css';
 import { drawPage } from './draw.js';
 import { mountPanel } from './panel.js';
+import { hasConsent, rememberConsent } from './consent.js';
 
 const DEFAULT_KROKI_URL = 'https://kroki.io';
 
@@ -18,25 +19,11 @@ export class Plugin extends AppPlugin {
       state.krokiUrl = this.getConfiguration().custom?.krokiUrl || DEFAULT_KROKI_URL;
     };
 
-    // Origin-keyed first-use consent for outbound Kroki requests. Declined
-    // consent is never stored; a blocked localStorage falls back to memory.
+    // Origin-keyed first-use consent for outbound Kroki requests (consent.js owns storage).
     const consentFn = async (origin) => {
-      const key = `dg-consent:${origin}`;
-      let store = null;
-      try {
-        store = globalThis.localStorage;
-        if (store.getItem(key) === '1') return true;
-      } catch {
-        store = null;
-        if (state.consentMemory.has(origin)) return true;
-      }
+      if (hasConsent(origin, state.consentMemory)) return true;
       if (!globalThis.window?.confirm(`Send diagram text to ${origin}?`)) return false;
-      state.consentMemory.add(origin);
-      try {
-        store?.setItem(key, '1');
-      } catch {
-        // memory already holds the origin for this session
-      }
+      rememberConsent(origin, state.consentMemory);
       return true;
     };
 

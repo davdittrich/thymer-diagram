@@ -1,6 +1,7 @@
 import { parse, linesFromBlock, firstLineText, hash, svgDataUri, artifactHtml, svgSizeCheck } from './source.js';
 import { validateServer, isLoopbackUrl, render } from './kroki.js';
 import { diagrams, writeBlock, createBlock, savePicture } from './page.js';
+import { hasConsent, rememberConsent } from './consent.js';
 
 const AUTO_PREVIEW_MS = 800;
 const STARTER = 'mermaid\ngraph LR\n  A --> B';
@@ -117,21 +118,8 @@ export function mountPanel(panel, state) {
   // Origin-keyed consent with the same storage rules as the draw command.
   let consented = false;
   const origin = serverUrl?.origin ?? '';
-  const readConsent = () => {
-    try {
-      return globalThis.localStorage.getItem(`dg-consent:${origin}`) === '1';
-    } catch {
-      return state.consentMemory.has(origin);
-    }
-  };
-  const saveConsent = () => {
-    state.consentMemory.add(origin);
-    try {
-      globalThis.localStorage.setItem(`dg-consent:${origin}`, '1');
-    } catch {
-      // per-session memory holds the origin instead
-    }
-  };
+  const readConsent = () => hasConsent(origin, state.consentMemory);
+  const saveConsent = () => rememberConsent(origin, state.consentMemory);
   const granted = () => loopback || consented;
 
   const setEditingEnabled = (on) => {
@@ -202,6 +190,7 @@ export function mountPanel(panel, state) {
       openHash = null;
       showError(error);
       setEditingEnabled(false);
+      newBtn.disabled = false; // New diagram is the spec's recovery path off a bad block
       return;
     }
     clearError();
@@ -278,6 +267,7 @@ export function mountPanel(panel, state) {
       }
       try {
         await writeBlock(state.activeRecord, liveBlock, textarea.value);
+        openHash = sourceHash; // this panel's own write must not read as an external change
       } catch (err) {
         conflictBypass = true; // a retry must skip the conflict check it may now fail
         showError(err.message);

@@ -63,9 +63,7 @@ export function linesFromBlock(block) {
 }
 
 function unsupported(type, line) {
-  const err = new Error(`Line ${line}: unsupported ${type}`);
-  err.segmentType = type;
-  return err;
+  return new Error(`Line ${line}: unsupported ${type}`);
 }
 
 // The offending segment type of a text item whose segmentText() returned null.

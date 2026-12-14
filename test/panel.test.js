@@ -427,6 +427,37 @@ function externalEdit(record) {
   liveLine.segments = [{ type: 'text', text: 'edited elsewhere' }]; // external edit
 }
 
+test('a bad block keeps New diagram available as the recovery path', async () => {
+  const record = makeRecord();
+  const block = makeBlock(record, ['mermaid', 'graph TD']);
+  record.items.push({ type: 'text', guid: 'bad', parent_guid: block.guid, segments: [{ type: 'mention', text: 'u' }] });
+  setup({ record, consent: true });
+  await settle();
+
+  const { newBtn, previewBtn, saveBtn } = grab();
+  assert.equal(previewBtn.disabled, true);
+  assert.equal(saveBtn.disabled, true);
+  assert.equal(newBtn.disabled, false, 'New diagram must stay clickable to escape a bad block');
+});
+
+test('a second Save without external edits does not raise a conflict', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'graph TD']);
+  setup({ record, consent: true });
+  await settle();
+
+  const { saveBtn, textarea, promptBar } = grab();
+  textarea.value = 'mermaid\nedited here';
+  fire(saveBtn, 'click');
+  await settle();
+  assert.equal(promptBar.hidden, true, 'first save writes cleanly');
+
+  fire(saveBtn, 'click'); // no external edit in between
+  await settle();
+  assert.equal(promptBar.hidden, true, 'repeat save must not see its own write as an external change');
+  assert.equal(record.items.filter((i) => i.type === 'artifact').length, 1);
+});
+
 test('Save aborts on a conflict and Reload loads the live text', async () => {
   const record = makeRecord();
   makeBlock(record, ['mermaid', 'original']);

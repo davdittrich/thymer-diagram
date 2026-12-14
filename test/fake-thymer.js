@@ -2,8 +2,6 @@
 
 let nextGuid = 1;
 
-export function resetGuids() { nextGuid = 1; }
-
 // Fake record: items array is document order; children populate only via getTreeContext.
 export function makeRecord(items = []) {
   const calls = { setSegments: [], deletes: [], highlights: [], metas: [], updates: [] };
