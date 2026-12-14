@@ -51,6 +51,11 @@
   align-items: center;
 }
 
+/* display:flex above would otherwise beat the hidden attribute. */
+.dg-consent[hidden] {
+  display: none;
+}
+
 @media (max-width: 600px) {
   .dg-panel {
     flex-direction: column;
