@@ -117,5 +117,27 @@ export function makeBlock(record, lines, { guid = `blk${record.items.length + 1}
 
 export function makeUi() {
   const toasts = [];
-  return { toasts, addToaster(options) { toasts.push(options); } };
+  const ui = {
+    toasts,
+    injectedCss: [],
+    panelTypes: {},
+    addToaster(options) { toasts.push(options); },
+    injectCSS(css) { ui.injectedCss.push(css); },
+    registerCustomPanelType(id, fn) { ui.panelTypes[id] = fn; },
+  };
+  return ui;
+}
+
+export function makeEvents() {
+  const handlers = new Map();
+  const offs = [];
+  let nextId = 1;
+  return {
+    offs,
+    on(name, cb) { const id = `h${nextId}`; nextId += 1; handlers.set(id, { name, cb }); return id; },
+    off(id) { offs.push(id); handlers.delete(id); },
+    emit(name, event) {
+      for (const entry of [...handlers.values()]) if (entry.name === name) entry.cb(event);
+    },
+  };
 }

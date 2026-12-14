@@ -1,6 +1,20 @@
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
 import { makeRecord, makeBlock, makeUi } from './fake-thymer.js';
+
+// plugin.js imports panel.css as text (esbuild loader in the bundle); mirror it here.
+let hooksInstalled = false;
+function installCssLoader() {
+  if (hooksInstalled) return;
+  hooksInstalled = true;
+  registerHooks({
+    load(url, context, next) {
+      if (url.endsWith('.css')) return { format: 'module', shortCircuit: true, source: 'export default ".dg-panel{}";' };
+      return next(url, context);
+    },
+  });
+}
 
 const originals = {
   fetch: globalThis.fetch,
@@ -35,6 +49,7 @@ function installGlobals({ store } = {}) {
 }
 
 async function loadPlugin() {
+  installCssLoader();
   globalThis.AppPlugin = class {}; // import evaluates "extends AppPlugin"
   const mod = await import('../src/plugin.js?instance=' + Math.random());
   return mod;

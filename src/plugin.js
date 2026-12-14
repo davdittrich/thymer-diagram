@@ -1,10 +1,18 @@
+import panelCss from './panel.css';
 import { drawPage } from './draw.js';
+import { mountPanel } from './panel.js';
 
 const DEFAULT_KROKI_URL = 'https://kroki.io';
 
 export class Plugin extends AppPlugin {
   onLoad() {
-    const state = { krokiUrl: DEFAULT_KROKI_URL, consentMemory: new Set() };
+    const state = {
+      activeRecord: null,
+      krokiUrl: DEFAULT_KROKI_URL,
+      ui: this.ui,
+      events: this.events,
+      consentMemory: new Set(),
+    };
 
     const refreshConfig = () => {
       state.krokiUrl = this.getConfiguration().custom?.krokiUrl || DEFAULT_KROKI_URL;
@@ -32,6 +40,8 @@ export class Plugin extends AppPlugin {
       return true;
     };
 
+    this.ui.injectCSS(panelCss);
+
     this.ui.addCommandPaletteCommand({
       label: 'Draw diagrams on this page',
       icon: 'ti-sitemap',
@@ -49,5 +59,27 @@ export class Plugin extends AppPlugin {
         await drawPage(record, state.krokiUrl, this.ui, consentFn);
       },
     });
+
+    this.ui.addCommandPaletteCommand({
+      label: 'Edit diagrams on this page',
+      icon: 'ti-edit',
+      onSelected: async () => {
+        refreshConfig();
+        const record = this.ui.getActivePanel()?.getActiveRecord();
+        if (!record) {
+          this.ui.addToaster({
+            title: 'Diagrams as Code',
+            message: 'Open a page first.',
+            dismissible: true,
+          });
+          return;
+        }
+        state.activeRecord = record;
+        const panel = (await this.ui.createPanel()) ?? this.ui.getActivePanel();
+        if (panel) panel.navigateToCustomType('diagram-editor');
+      },
+    });
+
+    this.ui.registerCustomPanelType('diagram-editor', (panel) => mountPanel(panel, state));
   }
 }
