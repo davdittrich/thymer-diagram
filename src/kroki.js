@@ -1,5 +1,9 @@
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 
+export function isLoopbackUrl(url) {
+  return LOOPBACK_HOSTS.has(url.hostname);
+}
+
 export function validateServer(server) {
   let url;
   try {

@@ -7,6 +7,8 @@ import { makeRecord, makeBlock, makeUi } from './fake-thymer.js';
 const realFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = realFetch; });
 
+const allow = async () => true;
+
 const svgResponse = (svg = '<svg>drawn</svg>') => ({
   status: 200,
   headers: { get: () => 'image/svg+xml' },
@@ -20,7 +22,7 @@ test('drawPage() renders a block without an artifact and toasts the counts', asy
   const urls = [];
   globalThis.fetch = async (url) => { urls.push(url); return svgResponse(); };
 
-  await drawPage(record, 'https://kroki.io', ui);
+  await drawPage(record, 'https://kroki.io', ui, allow);
 
   assert.deepEqual(urls, ['https://kroki.io/mermaid/svg']);
   const art = record.items.find((i) => i.type === 'artifact');
@@ -44,7 +46,7 @@ test('drawPage() leaves an up-to-date picture untouched', async () => {
   const ui = makeUi();
   globalThis.fetch = async () => assert.fail('must not fetch');
 
-  await drawPage(record, 'https://kroki.io', ui);
+  await drawPage(record, 'https://kroki.io', ui, allow);
   assert.deepEqual(ui.toasts.map((t) => t.message), ['Drawn: 0, unchanged: 1, failed: 0']);
 });
 
@@ -54,7 +56,7 @@ test('drawPage() counts blocks with no parsable body as unchanged', async () => 
   const ui = makeUi();
   globalThis.fetch = async () => assert.fail('must not fetch');
 
-  await drawPage(record, 'https://kroki.io', ui);
+  await drawPage(record, 'https://kroki.io', ui, allow);
   assert.deepEqual(ui.toasts.map((t) => t.message), ['Drawn: 0, unchanged: 1, failed: 0']);
 });
 
@@ -70,7 +72,7 @@ test('drawPage() keeps the old picture when rendering fails and reports the firs
   const ui = makeUi();
   globalThis.fetch = async () => ({ status: 400, text: async () => 'bad text' });
 
-  await drawPage(record, 'https://kroki.io', ui);
+  await drawPage(record, 'https://kroki.io', ui, allow);
   assert.equal(old.updates.length, 0, 'failed block keeps its old picture');
   assert.deepEqual(old.props, { 'dg-src': block.guid, 'dg-hash': 'stale' });
   const [toast] = ui.toasts;
@@ -84,7 +86,7 @@ test('drawPage() rejects an invalid server before any fetch', async () => {
   const ui = makeUi();
   globalThis.fetch = async () => assert.fail('must not fetch');
 
-  await drawPage(record, 'http://kroki.io', ui);
+  await drawPage(record, 'http://kroki.io', ui, allow);
   assert.equal(ui.toasts.length, 1);
   assert.match(ui.toasts[0].message, /https/);
 });
@@ -92,7 +94,7 @@ test('drawPage() rejects an invalid server before any fetch', async () => {
 test('drawPage() toasts a summary on a page with no diagrams', async () => {
   const record = makeRecord();
   const ui = makeUi();
-  await drawPage(record, 'https://kroki.io', ui);
+  await drawPage(record, 'https://kroki.io', ui, allow);
   assert.deepEqual(ui.toasts.map((t) => t.message), ['Drawn: 0, unchanged: 0, failed: 0']);
 });
 
@@ -106,6 +108,115 @@ test('drawPage() counts unsupported block segments as failed', async () => {
   const ui = makeUi();
   globalThis.fetch = async () => assert.fail('must not fetch');
 
-  await drawPage(record, 'https://kroki.io', ui);
+  await drawPage(record, 'https://kroki.io', ui, allow);
   assert.match(ui.toasts[0].message, /Drawn: 0, unchanged: 0, failed: 1/);
+});
+
+test('drawPage() asks consent once for a non-loopback server with work to do', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'x']);
+  makeBlock(record, ['dot', 'digraph{a->b}']);
+  const ui = makeUi();
+  const asked = [];
+  globalThis.fetch = async () => svgResponse();
+
+  await drawPage(record, 'https://kroki.io/', ui, async (origin) => { asked.push(origin); return true; });
+  assert.deepEqual(asked, ['https://kroki.io']);
+});
+
+test('drawPage() declines everything when consent is refused', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'x']);
+  const ui = makeUi();
+  globalThis.fetch = async () => assert.fail('must not fetch');
+
+  await drawPage(record, 'https://kroki.io', ui, async () => false);
+  assert.deepEqual(ui.toasts.map((t) => t.message), ['Cancelled: consent declined.']);
+});
+
+test('drawPage() skips consent on loopback servers and when nothing needs rendering', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'x']);
+  const ui = makeUi();
+  globalThis.fetch = async () => svgResponse();
+  await drawPage(record, 'http://localhost:8000', ui, async () => assert.fail('no consent on loopback'));
+
+  const fresh = makeRecord();
+  const block = makeBlock(fresh, ['dot', 'digraph{a->b}']);
+  fresh.items.push({
+    type: 'artifact', guid: 'art1', props: { 'dg-src': block.guid, 'dg-hash': await hash('dot\ndigraph{a->b}') },
+    parent_guid: null,
+  });
+  const ui2 = makeUi();
+  globalThis.fetch = async () => assert.fail('must not fetch');
+  await drawPage(fresh, 'https://kroki.io', ui2, async () => assert.fail('no consent when up to date'));
+});
+
+test('drawPage() renders with bounded concurrency of 3', async () => {
+  const record = makeRecord();
+  for (let i = 0; i < 6; i += 1) makeBlock(record, [`mermaid`, `graph TD; n${i}`]);
+  const ui = makeUi();
+
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const released = [];
+  globalThis.fetch = async () => {
+    inFlight += 1;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    return new Promise((resolve) => {
+      released.push(() => { inFlight -= 1; resolve(svgResponse()); });
+    });
+  };
+
+  let done = false;
+  const pending = drawPage(record, 'https://kroki.io', ui, allow);
+  pending.then(() => { done = true; });
+  // crypto.subtle.digest settles on a later turn per block; wait for the workers.
+  for (let i = 0; i < 100 && inFlight < 3; i += 1) await new Promise((r) => setTimeout(r, 1));
+  assert.equal(inFlight, 3, 'three requests in flight at once');
+  // Release every held response round by round until the draw finishes.
+  for (let i = 0; !done && i < 50; i += 1) {
+    await new Promise((r) => setImmediate(r));
+    const batch = released.splice(0);
+    assert.ok(batch.length > 0 || done, 'progress continues until the draw ends');
+    for (const release of batch) release();
+  }
+  await pending;
+  assert.equal(maxInFlight, 3, 'never more than three concurrent');
+  assert.match(ui.toasts[0].message, /Drawn: 6/);
+});
+
+test('drawPage() halts the queue on HTTP 429 and counts halted blocks as failed', async () => {
+  const record = makeRecord();
+  for (let i = 0; i < 6; i += 1) makeBlock(record, ['mermaid', `graph TD; n${i}`]);
+  const ui = makeUi();
+  let fetches = 0;
+  globalThis.fetch = async () => {
+    fetches += 1;
+    return { status: 429, text: async () => 'rate limited' };
+  };
+
+  await drawPage(record, 'https://kroki.io', ui, allow);
+  assert.ok(fetches <= 3, `only the in-flight batch ran (${fetches} fetches)`);
+  assert.match(ui.toasts[0].message, /Drawn: 0, unchanged: 0, failed: 6/);
+});
+
+test('drawPage() warns above 512 KiB but still saves, and refuses above 2 MiB', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'small']);
+  makeBlock(record, ['dot', 'wide']);
+  makeBlock(record, ['d2', 'huge']);
+  const ui = makeUi();
+  globalThis.fetch = async (url) => {
+    if (url.endsWith('/mermaid/svg')) return svgResponse('<svg>ok</svg>');
+    if (url.endsWith('/dot/svg')) return svgResponse('<svg>' + 'é'.repeat(90_000) + '</svg>'); // ~540 KiB encoded
+    return svgResponse('<svg>' + 'a'.repeat(2_097_152) + '</svg>'); // over the 2 MiB cap
+  };
+
+  await drawPage(record, 'https://kroki.io', ui, allow);
+  const [toast] = ui.toasts;
+  assert.match(toast.message, /Drawn: 2, unchanged: 0, failed: 1/);
+  assert.match(toast.message, /; 1 warnings/);
+  const arts = record.items.filter((i) => i.type === 'artifact');
+  assert.equal(arts.length, 2, 'refused block saved nothing');
 });
