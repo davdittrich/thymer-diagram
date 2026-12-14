@@ -115,13 +115,18 @@ const grab = () => ({
   select: findByClass(dom, 'dg-select'),
   textarea: findByClass(dom, 'dg-editor'),
   consentBanner: findByClass(dom, 'dg-consent'),
+  promptBar: findByClass(dom, 'dg-prompt'),
   error: findByClass(dom, 'dg-error') ?? findByClass(dom, 'dg-warn'),
   previewBox: findByClass(dom, 'dg-preview-box'),
   allow: findByText(dom, 'button', 'Allow'),
   decline: findByText(dom, 'button', 'Decline'),
+  newBtn: findByText(dom, 'button', 'New diagram'),
+  switchBtn: findByText(dom, 'button', 'Switch to current page'),
   previewBtn: findByText(dom, 'button', 'Preview'),
   saveBtn: findByText(dom, 'button', 'Save'),
 });
+
+const promptButton = (label) => findByText(findByClass(dom, 'dg-prompt'), 'button', label);
 
 // --- Tests ------------------------------------------------------------------
 
@@ -330,6 +335,156 @@ test('Save reports a render failure and keeps the old picture', async () => {
   assert.equal(textarea.value, 'mermaid\nchanged', 'typed buffer kept');
   assert.equal(record.items.find((i) => i.type === 'artifact'), undefined);
   assert.ok(block.guid);
+});
+
+test('a page with no diagrams loads the starter source for a new diagram', async () => {
+  const record = makeRecord();
+  setup({ record, consent: true });
+  await settle();
+
+  const { textarea, saveBtn, select } = grab();
+  assert.equal(textarea.value, 'mermaid\ngraph LR\n  A --> B');
+  assert.equal(saveBtn.disabled, false);
+  assert.equal(select.disabled, true);
+});
+
+test('Save on a new diagram creates one block, binds it, and never duplicates on retry', async () => {
+  const record = makeRecord();
+  setup({ record, consent: true });
+  await settle();
+
+  const { saveBtn, textarea } = grab();
+  fire(saveBtn, 'click');
+  await settle();
+
+  const blocks = record.items.filter((i) => i.type === 'block');
+  assert.equal(blocks.length, 1, 'exactly one block created');
+  const art = record.items.find((i) => i.type === 'artifact');
+  assert.ok(art, 'artifact saved for the new block');
+  assert.equal(art.props['dg-src'], blocks[0].guid);
+
+  fire(saveBtn, 'click'); // retry must update, not create another block
+  await settle();
+  assert.equal(record.items.filter((i) => i.type === 'block').length, 1);
+  assert.equal(textarea.value, 'mermaid\ngraph LR\n  A --> B');
+});
+
+test('switching blocks with unsaved edits asks Discard or Stay', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'first']);
+  makeBlock(record, ['dot', 'second'], { guid: 'b2' });
+  setup({ record, consent: true });
+  await settle();
+
+  const { select, textarea, promptBar } = grab();
+  textarea.value = 'mermaid\nunsaved';
+  fire(textarea, 'input');
+  select.value = '1';
+  fire(select, 'change');
+  assert.equal(promptBar.hidden, false);
+  assert.match(findByText(promptBar, 'span', 'You have unsaved edits.')?.textContent ?? '', /unsaved/);
+
+  fire(promptButton('Stay'), 'click');
+  assert.equal(textarea.value, 'mermaid\nunsaved', 'Stay keeps the buffer');
+  assert.equal(select.value, '0', 'the view snaps back to the loaded block');
+
+  select.value = '1';
+  fire(select, 'change');
+  fire(promptButton('Discard'), 'click');
+  await settle();
+  assert.equal(textarea.value, 'dot\nsecond');
+});
+
+test('Switch to current page reloads from another panel and stays gated on edits', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'page one']);
+  const other = makeRecord(['x']);
+  other.guid = 'rec2';
+  makeBlock(other, ['d2', 'page two']);
+  const { ui, panel } = setup({ record, consent: true });
+  ui.getPanels = () => [panel, { getActiveRecord: () => null }, { getActiveRecord: () => other }];
+  await settle();
+
+  const { switchBtn, textarea } = grab();
+  assert.equal(switchBtn.disabled, false);
+  fire(switchBtn, 'click');
+  await settle();
+  assert.equal(textarea.value, 'd2\npage two', 'list reloaded from the other panel’s record');
+
+  // Disabled while edits are unsaved or no other panel has a record.
+  textarea.value = 'd2\ndirty';
+  fire(textarea, 'input');
+  assert.equal(switchBtn.disabled, true);
+  ui.getPanels = () => [panel];
+  textarea.value = 'd2\npage two';
+  fire(textarea, 'input');
+  await settle();
+  assert.equal(switchBtn.disabled, true);
+});
+
+function externalEdit(record) {
+  const liveLine = record.items.find((i) => i.guid === 'blk1-l1');
+  liveLine.segments = [{ type: 'text', text: 'edited elsewhere' }]; // external edit
+}
+
+test('Save aborts on a conflict and Reload loads the live text', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'original']);
+  setup({ record, consent: true });
+  await settle();
+  externalEdit(record);
+
+  const { saveBtn, textarea, promptBar } = grab();
+  fire(saveBtn, 'click');
+  await settle();
+  assert.equal(promptBar.hidden, false);
+  assert.match(findByText(promptBar, 'span', 'The block changed outside the panel.')?.textContent ?? '', /changed outside/);
+  assert.equal(record.calls.setSegments.length, 0, 'Save aborted before writing');
+
+  fire(promptButton('Reload'), 'click');
+  await settle();
+  assert.equal(textarea.value, 'mermaid\nedited elsewhere', 'Reload loads the live text');
+});
+
+test('Overwrite pushes the buffer through despite a conflict', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'original']);
+  setup({ record, consent: true });
+  await settle();
+  externalEdit(record);
+
+  const { saveBtn } = grab();
+  fire(saveBtn, 'click');
+  await settle();
+  fire(promptButton('Overwrite'), 'click');
+  await settle();
+  assert.ok(record.calls.setSegments.some((c) => c.segs[0]?.text === 'original'),
+    'the panel buffer wins the overwrite');
+});
+
+test('Save on a block deleted from the page offers Create new or Cancel', async () => {
+  const record = makeRecord();
+  const block = makeBlock(record, ['mermaid', 'temp']);
+  setup({ record, consent: true });
+  await settle();
+
+  const items = record.items.findIndex((i) => i.guid === block.guid);
+  record.items.splice(items, 1 + 1); // drop the block and its type line
+  record.items.splice(items, 1);
+
+  const { saveBtn, promptBar } = grab();
+  fire(saveBtn, 'click');
+  await settle();
+  assert.equal(promptBar.hidden, false);
+  assert.match(findByText(promptBar, 'span', 'The diagram block was deleted on the page.')?.textContent ?? '', /deleted/);
+
+  fire(promptButton('Cancel'), 'click');
+  assert.equal(record.items.filter((i) => i.type === 'block').length, 0);
+
+  fire(saveBtn, 'click');
+  fire(promptButton('Create new'), 'click');
+  await settle();
+  assert.equal(record.items.filter((i) => i.type === 'block').length, 1, 'Create new writes a fresh block');
 });
 
 test('closing the panel aborts an in-flight preview and unsubscribes', async () => {
