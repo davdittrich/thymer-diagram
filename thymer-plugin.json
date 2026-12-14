@@ -1,0 +1,11 @@
+{
+  "id": "davdittrich.diagrams-as-code",
+  "name": "Diagrams as Code",
+  "author": "davdittrich",
+  "version": "0.1.0",
+  "type": "global",
+  "files": {
+    "config": "plugin.json",
+    "js": "dist/plugin.js"
+  }
+}
