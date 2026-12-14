@@ -95,6 +95,72 @@ test('linesFromBlock rejects mention, ref, datetime, and icon segments', () => {
   }
 });
 
+// Structure recorded from a real Thymer paste in research/tests/t1-paste-tree.txt:
+// pasted indentation became nesting, and later indented lines nested under the
+// blank line that replaced the empty source line.
+const pasteTree = () => {
+  const item = (text, children = []) => ({ type: 'text', segments: [{ type: 'text', text }], children });
+  return {
+    children: [
+      item('mindmap', [
+        item('root((top))', [
+          item('alpha', [item('deep one'), item('deep two')]),
+          item('beta'),
+        ]),
+      ]),
+      item('', [
+        item('other', [
+          item('four spaces', [item('jump eight')]),
+        ]),
+      ]),
+    ],
+  };
+};
+
+test('linesFromBlock rebuilds pasted nesting at two spaces per level', () => {
+  assert.deepEqual(linesFromBlock(pasteTree()), {
+    text: [
+      'mindmap',
+      '  root((top))',
+      '    alpha',
+      '      deep one',
+      '      deep two',
+      '    beta',
+      '', // the blank line emits "" even though its children follow
+      '  other',
+      '    four spaces',
+      '      jump eight',
+    ].join('\n'),
+  });
+});
+
+test('linesFromBlock numbers errors across nested lines', () => {
+  const block = {
+    children: [{
+      type: 'text',
+      segments: [{ type: 'text', text: 'dot' }], // line 1
+      children: [{
+        type: 'text',
+        segments: [{ type: 'text', text: 'digraph{' }], // line 2
+        children: [{
+          type: 'text',
+          segments: [{ type: 'text', text: 'a->b' }, { type: 'mention', text: 'u1' }],
+        }],
+      }],
+    }],
+  };
+  assert.deepEqual(linesFromBlock(block), { text: null, error: 'Line 3: unsupported mention' });
+});
+
+test('linesFromBlock reports non-text items nested below line 1', () => {
+  const item = (text, children = []) => ({ type: 'text', segments: [{ type: 'text', text }], children });
+  const block = {
+    children: [item('mermaid', [item('graph TD'), { type: 'ulist', segments: [], children: [] }])],
+  };
+  // N counts emitted lines: "mermaid" and "graph TD" already emitted.
+  assert.deepEqual(linesFromBlock(block), { text: null, error: 'Line 3: unsupported ulist' });
+});
+
 test('linesFromBlock counts the error line across all emitted lines', () => {
   const block = {
     children: [

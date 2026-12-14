@@ -30,6 +30,18 @@ test('diagrams() returns unstyled diagram blocks in tree order, loading trees fi
   assert.ok(blockA._treeLoaded && blockB._treeLoaded, 'trees loaded before reading children');
 });
 
+test('diagrams() finds blocks nested under a non-block ancestor', async () => {
+  const record = makeRecord();
+  const heading = makeItem('h', 'heading', { segments: textSegs('Title'), record });
+  const block = mermaidBlock(record, { guid: 'nested' });
+  record.items.push(
+    heading,
+    makeItem('n-l1', 'text', { segments: textSegs('mermaid'), parent_guid: 'nested', record }),
+    block,
+  );
+  assert.deepEqual((await diagrams(record)).map((b) => b.guid), ['nested']);
+});
+
 test('diagrams() keeps blocks whose line 1 names a type, whatever later lines hold', async () => {
   const record = makeRecord();
   for (const [guid, line1] of [['ok', ' mermaid '], ['bad', 'hello'], ['bodyless', 'dot']]) {
@@ -161,6 +173,8 @@ test('savePicture() passes the parent item for a nested block', async () => {
 
   const art = await savePicture(record, block, 'dot', '<img>', 'h');
   assert.equal(art.parent_guid, 'wrap');
+  assert.equal(record.items.indexOf(art), record.items.indexOf(block) + 1,
+    'artifact sits directly after the nested block');
 
   // A top-level block whose parent_guid names the record still gets a null parentItem.
   const record2 = makeRecord();
