@@ -1,0 +1,40 @@
+Skipping host requirements validation logic because `PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS` env variable is set.
+SANDBOX webkit 27.2
+  control parent cookie: parentSecret=s3cret
+mermaid load 182 ms
+  flow ok 186ms (render 115 raster 70) png=704x885 32KiB
+  state ok 53ms (render 28 raster 21) png=304x312 6KiB
+  seq ok 51ms (render 17 raster 33) png=1100x656 20KiB
+  gantt ok 59ms (render 12 raster 46) png=2368x296 16KiB
+  hostile image: error page.evaluate: Error: Loading error.; networkRequests=0
+  hostile htmlimg: rendered; networkRequests=0
+  hostile link: rendered; networkRequests=0
+  hostile style: error page.evaluate: Error: Parse error on line 3:; networkRequests=0
+  csp: Refused to load http://evil.invalid/m1.png because it does not appear in the img-src directive of the Content Security Policy.
+  control parent cookie: parentSecret=s3cret
+viz load 83 ms
+  dot ok 41ms (render 3 raster 36) png=230x706 16KiB
+  hostile image: rendered; networkRequests=0
+  hostile url: rendered; networkRequests=0
+  escape attempts {"parentDom":"blocked","cookie":"blocked","storage":"blocked","idb":"blocked","fetch":"blocked"} networkRequests=0
+  csp: Refused to connect to http://evil.invalid/esc because it does not appear in the connect-src directive of the Content Security Policy.
+  control parent cookie: parentSecret=s3cret
+d2 load 89 ms
+  d2 ok 249ms (render 175 raster 73) png=796x1490 25KiB
+  hostile icon: rendered; networkRequests=0
+  hostile image: rendered; networkRequests=0
+  control parent cookie: parentSecret=s3cret
+mathjax load 61 ms
+  tex ok 50ms (render 23 raster 27) png=538x100 5KiB
+  text ok 18ms (render 11 raster 7) png=180x35 3KiB
+  hostile href: error page.evaluate: Error: MathJax retry -- an asynchronous actio; networkRequests=0
+  hostile require: rendered; networkRequests=0
+  hostile img: rendered; networkRequests=0
+  csp: Refused to load http://evil.invalid/t3.png because it does not appear in the img-src directive of the Content Security Policy.
+  control parent cookie: parentSecret=s3cret
+nomnoml load 5 ms
+  nom ok 45ms (render 5 raster 39) png=370x448 15KiB
+  hostile style: rendered; networkRequests=0
+  control parent cookie: parentSecret=s3cret
+pikchr load 12 ms
+  pik ok 30ms (render 0 raster 30) png=765x153 10KiB

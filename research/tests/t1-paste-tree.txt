@@ -1,0 +1,1 @@
+"trashed DG scratch paste\n\"SEED\"\n\"mindmap\"\n  \"root((top))\"\n    \"alpha\"\n      \"deep one\"\n      \"deep two\"\n    \"beta\"\n\"\"\n  \"other\"\n    \"four spaces\"\n      \"jump eight\""

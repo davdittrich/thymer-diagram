@@ -1,0 +1,10 @@
+{"type":"artifact","props":["fileguid","filename","filesize"],"update":"function","blob":"text/html"}
+dom [["DIV","listitem listitem-artifact listitem-folded listite",502,35,null,""]]
+update true
+props expanded [["artifact",{"fileguid":"BR4DJ9WMQWKQ5CWMXVN5VGY6VP","filename":"DG artifact.html","filesize":388}]]
+nocol
+frames after leave and return 1
+copied keys []
+frames with second artifact 1
+trashed DG scratch svg
+{"title":"Plugins - davdittrich","draft":false,"control":true}

@@ -1,0 +1,4 @@
+before [[200,60]]
+replace ok=true same line 1EXJ15
+after [[320,60]]
+[{"line":"1XF9EQ1106BNSD8B1S927Y6G2G","page":"1YE6CPR9C5H9ZJ3A2DKFT6N77M","created":"Mon Dec 14 2026 02:23:11 GMT+0100 (Central European Standard Time)","text":"WHITESPACE_RULETYPOGRAPHYUPPERCASE_SENTENCE_STARTCASINGCASING, MISC[*] --> A"}]

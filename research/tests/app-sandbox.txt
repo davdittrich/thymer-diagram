@@ -1,0 +1,6 @@
+viz {"ok":true,"loadMs":29,"renderMs":6,"pngMs":16,"png":"124x232","esc":{"parentDom":"blocked","cookie":"blocked","storage":"blocked","idb":"blocked","fetch":"blocked"}}
+mermaid {"ok":true,"loadMs":156,"renderMs":125,"pngMs":26,"png":"336x270","esc":{"parentDom":"blocked","cookie":"blocked","storage":"blocked","idb":"blocked","fetch":"blocked"}}
+d2 {"ok":true,"loadMs":84,"renderMs":188,"pngMs":34,"png":"482x780","esc":{"parentDom":"blocked","cookie":"blocked","storage":"blocked","idb":"blocked","fetch":"blocked"}}
+mathjax {"ok":true,"loadMs":65,"renderMs":8,"pngMs":5,"png":"37x33","esc":{"parentDom":"blocked","cookie":"blocked","storage":"blocked","idb":"blocked","fetch":"blocked"}}
+nomnoml {"ok":true,"loadMs":10,"renderMs":3,"pngMs":5,"png":"166x320","esc":{"parentDom":"blocked","cookie":"blocked","storage":"blocked","idb":"blocked","fetch":"blocked"}}
+pikchr {"ok":true,"loadMs":8,"renderMs":2,"pngMs":9,"png":"225x153","esc":{"parentDom":"blocked","cookie":"blocked","storage":"blocked","idb":"blocked","fetch":"blocked"}}

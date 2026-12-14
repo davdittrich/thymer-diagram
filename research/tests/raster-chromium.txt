@@ -1,0 +1,29 @@
+chromium 159.0.8154.58 cpu/1
+mermaid load 130 ms
+  flow render=162ms raster=11ms png=704x885 50KiB fo=false
+  state render=27ms raster=5ms png=304x312 10KiB fo=false
+  seq render=18ms raster=7ms png=1100x616 34KiB fo=false
+  gantt render=12ms raster=5ms png=2528x296 30KiB fo=false
+  hostile image: renderError page.evaluate: EncodingError: The source image cannot be decoded. networkRequests=1 evil:m1.png
+  hostile htmlimg: refsInSvg=0 activeContent=false raster=ok networkRequests=0
+  hostile link: refsInSvg=1 activeContent=false raster=ok networkRequests=0
+  hostile style: renderError page.evaluate: Error: Parse error on line 3: networkRequests=0
+viz load 19 ms
+  dot render=9ms raster=8ms png=230x706 30KiB fo=false
+  hostile image: refsInSvg=0 activeContent=false raster=ok networkRequests=0
+  hostile url: refsInSvg=1 activeContent=false raster=ok networkRequests=0
+d2 load 24 ms
+  d2 render=194ms raster=23ms png=796x1490 55KiB fo=false
+  hostile icon: refsInSvg=1 activeContent=false raster=ok networkRequests=0
+  hostile image: refsInSvg=1 activeContent=false raster=ok networkRequests=0
+mathjax load 59 ms
+  tex render=20ms raster=5ms png=538x100 13KiB fo=false
+  text render=6ms raster=3ms png=176x35 3KiB fo=false
+  hostile href: renderError page.evaluate: Error: MathJax retry -- an asynchronous action is required; try u networkRequests=0
+  hostile require: refsInSvg=1 activeContent=false raster=ok networkRequests=0
+  hostile img: refsInSvg=1 activeContent=false raster=ok networkRequests=1 evil:t3.png
+nomnoml load 16 ms
+  nom render=4ms raster=8ms png=370x448 18KiB fo=false
+  hostile style: refsInSvg=1 activeContent=false raster=ok networkRequests=0
+pikchr load 14 ms
+  pik render=2ms raster=5ms png=765x153 20KiB fo=false

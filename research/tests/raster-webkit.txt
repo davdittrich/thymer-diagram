@@ -1,0 +1,30 @@
+Skipping host requirements validation logic because `PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS` env variable is set.
+webkit 27.2 cpu/1
+mermaid load 105 ms
+  flow render=538ms raster=176ms png=704x885 32KiB fo=false
+  state render=276ms raster=14ms png=304x312 6KiB fo=false
+  seq render=15ms raster=33ms png=1100x656 20KiB fo=false
+  gantt render=13ms raster=71ms png=2528x296 17KiB fo=false
+  hostile image: renderError page.evaluate: EncodingError: Loading error. networkRequests=1 evil:m1.png
+  hostile htmlimg: refsInSvg=0 activeContent=false raster=ok networkRequests=0
+  hostile link: refsInSvg=1 activeContent=false raster=ok networkRequests=0
+  hostile style: renderError page.evaluate: Error: Parse error on line 3: networkRequests=0
+viz load 25 ms
+  dot render=3ms raster=37ms png=230x706 16KiB fo=false
+  hostile image: refsInSvg=0 activeContent=false raster=ok networkRequests=0
+  hostile url: refsInSvg=1 activeContent=false raster=ok networkRequests=0
+d2 load 23 ms
+  d2 render=173ms raster=484ms png=796x1490 25KiB fo=false
+  hostile icon: refsInSvg=1 activeContent=false raster=ok networkRequests=0
+  hostile image: refsInSvg=1 activeContent=false raster=ok networkRequests=0
+mathjax load 50 ms
+  tex render=25ms raster=27ms png=538x100 5KiB fo=false
+  text render=10ms raster=3ms png=180x35 3KiB fo=false
+  hostile href: renderError page.evaluate: Error: MathJax retry -- an asynchronous action is required; try u networkRequests=0
+  hostile require: refsInSvg=1 activeContent=false raster=ok networkRequests=0
+  hostile img: refsInSvg=1 activeContent=false raster=ok networkRequests=1 evil:t3.png
+nomnoml load 14 ms
+  nom render=5ms raster=44ms png=370x448 15KiB fo=false
+  hostile style: refsInSvg=1 activeContent=false raster=ok networkRequests=0
+pikchr load 15 ms
+  pik render=1ms raster=28ms png=765x153 10KiB fo=false

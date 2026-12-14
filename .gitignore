@@ -1,5 +1,14 @@
 # Node
 node_modules/
+package-lock.json
+
+# Agent and tooling folders stay out of Git (design: target file 13)
+.beads/
+.agents/
+.claude/
+.codex/
+.cursor/
+.qwen/
 
 # Beads / Dolt files (added by bd init)
 .dolt/

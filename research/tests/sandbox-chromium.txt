@@ -1,0 +1,39 @@
+SANDBOX chromium 159.0.8154.58
+  control parent cookie: parentSecret=s3cret
+mermaid load 232 ms
+  flow ok 175ms (render 162 raster 10) png=704x885 50KiB
+  state ok 36ms (render 30 raster 5) png=304x312 10KiB
+  seq ok 23ms (render 16 raster 6) png=1100x616 34KiB
+  gantt ok 18ms (render 12 raster 5) png=2368x296 29KiB
+  hostile image: error page.evaluate: Error: The source image cannot be decoded.; networkRequests=0
+  hostile htmlimg: rendered; networkRequests=0
+  hostile link: rendered; networkRequests=0
+  hostile style: error page.evaluate: Error: Parse error on line 3:; networkRequests=0
+  csp: Loading the image 'http://evil.invalid/m1.png' violates the following Content Security Policy directive: "img-src blob: data:". The action h
+  control parent cookie: parentSecret=s3cret
+viz load 77 ms
+  dot ok 19ms (render 8 raster 9) png=230x706 30KiB
+  hostile image: rendered; networkRequests=0
+  hostile url: rendered; networkRequests=0
+  escape attempts {"parentDom":"blocked","cookie":"blocked","storage":"blocked","idb":"blocked","fetch":"blocked"} networkRequests=0
+  csp: Connecting to 'http://evil.invalid/esc' violates the following Content Security Policy directive: "connect-src blob: data:". The action has  | Fetch API cannot load http://evil.invalid/esc. Refused to connect because it violates the document's Content Security Policy.
+  control parent cookie: parentSecret=s3cret
+d2 load 123 ms
+  d2 ok 227ms (render 202 raster 23) png=796x1490 55KiB
+  hostile icon: rendered; networkRequests=0
+  hostile image: rendered; networkRequests=0
+  control parent cookie: parentSecret=s3cret
+mathjax load 88 ms
+  tex ok 26ms (render 20 raster 5) png=538x100 13KiB
+  text ok 9ms (render 5 raster 3) png=176x35 3KiB
+  hostile href: error page.evaluate: Error: MathJax retry -- an asynchronous actio; networkRequests=0
+  hostile require: rendered; networkRequests=0
+  hostile img: rendered; networkRequests=0
+  csp: Loading the image 'http://evil.invalid/t3.png' violates the following Content Security Policy directive: "img-src blob: data:". The action h
+  control parent cookie: parentSecret=s3cret
+nomnoml load 10 ms
+  nom ok 13ms (render 4 raster 7) png=370x448 18KiB
+  hostile style: rendered; networkRequests=0
+  control parent cookie: parentSecret=s3cret
+pikchr load 17 ms
+  pik ok 8ms (render 2 raster 5) png=765x153 20KiB

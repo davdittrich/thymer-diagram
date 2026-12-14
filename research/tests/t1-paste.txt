@@ -1,0 +1,27 @@
+focus DIV title=DG scratch paste - davdittrich
+--- after paste
+0 block ""
+1 text "SEED"
+1 text "stateDiagram-v2"
+1 text "[*] --> Still"
+1 text "# hash line"
+1 text "- dash line"
+1 text "* star line"
+1 text "> quote line"
+1 text "1. numbered"
+1 text "[] box"
+1 text "**bold** _u_ `c`"
+1 text "A -->|x| B"
+1 text "@someone #tag tomorrow 3pm"
+1 text "https://example.com/a?b=1"
+1 text ""
+1 text "two spaces"
+1 text "eight"
+1 text "x -> y ... -- (c) \"q\""
+1 text "end"
+2 text "tab"
+clipboard restored true
+--- typed
+1 heading "undo me"
+--- after one undo
+1 heading "undo"
