@@ -211,11 +211,14 @@ and `max-width: 100%; height: auto; display: block` (accepting ~2x URI
 expansion vs ~1.33x for Base64 for simplicity within the payload budget).
 This avoids custom string SVG sanitization and relies on browser-enforced `<img>`
 isolation against script execution and network loads.
+
 Encoded `artifactHtml` payloads over 512 KiB (524,288 UTF-8 bytes) trigger a
-warning, and the plugin refuses payloads over 2 MiB (2,097,152 UTF-8 bytes,
-provisional pending `test/app.mjs` measurement).
-`test/app.mjs` will verify Thymer's artifact iframe sandbox, CSP, maximum
-artifact size, and expanded height behavior.
+warning, and the plugin refuses payloads over 2 MiB (2,097,152 UTF-8 bytes).
+This is the plugin's own cap: Thymer's upload limit is 30 MiB (measured on
+desktop 1.0.20).
+`test/app.mjs` will verify Thymer's artifact iframe sandbox, CSP, and expanded
+height behavior.
+
 Creating a new artifact resolves `parentItem` (mapping a `PluginRecord` parent
 to `null` for top-level blocks) so nested artifacts stay directly after their
 block, passing `title: type` to `createArtifact`; if setting properties fails
@@ -372,7 +375,7 @@ If rendering or saving the picture fails, the existing picture and old
 * **Large SVG payloads:** embedded fonts (`d2`, `excalidraw`, `tikz`) and
   complex `wavedrom` SVGs can bloat page sync and mobile memory. *Mitigation:*
   warn above 512 KiB and refuse saving encoded `artifactHtml` payloads above
-  2 MiB (provisional cap).
+  2 MiB (Thymer's own limit is 30 MiB).
 * **Pasted indentation loss:** Thymer collapses pasted 4-space/8-space indents
   into 2-space tree nesting
   ([t1-paste-tree.txt](../../research/tests/t1-paste-tree.txt)).
@@ -493,7 +496,7 @@ dependencies.
   * `artifactHtml(svg)`: wraps `svgDataUri(svg)` in double-quoted `<img
     src="..." style="max-width:100%;height:auto;display:block;background:#fff;">`.
   * `svgSizeCheck(html)`: checks UTF-8 byte length of encoded `artifactHtml`
-    (> 524,288 warns; > 2,097,152 provisional cap refuses) and returns `{
+    (> 524,288 warns; > 2,097,152 refuses) and returns `{
     bytes, warn, overLimit }`.
 
 #### 6. `src/kroki.js` (Create)
@@ -682,11 +685,11 @@ dependencies.
   preserves leading spaces and markdown prefixes, verifies top-level
   `getLineItems(false)` order, triggers both commands via `Ctrl+P` command
   palette, asserts source lines, artifact iframe `sandbox` / CSP / expanded
-  height (> 0px), large artifact storage (> 512 KiB encoded HTML), `dg-src` /
-  `dg-hash` properties, and duplicating a block + artifact (asserting the
-  duplicated artifact has no `dg-src`, matching `copied keys []` in
-  `t12-artifact.txt`), then moves the page to Trash and discards the preview
-  draft.
+  height (> 0px), large artifact storage (> 512 KiB encoded HTML), and `dg-src` /
+  `dg-hash` properties, then moves the page to Trash and discards the preview
+  draft. It does not test duplication: Thymer's `editor.duplicateLine` copies
+  `dg-src` and `dg-hash` to the new artifact line (verified on desktop 1.0.20),
+  and it is reachable only through a user key binding.
 
 #### 13. `README.md`, `LICENSE` (Create), `.gitignore` (Modify)
 

@@ -23,10 +23,6 @@ const check = (name, ok, info = '') => {
   results.push({ name, ok: Boolean(ok), info });
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${info ? ` — ${info}` : ''}`);
 };
-const skip = (name, why) => {
-  results.push({ name, ok: null, info: why });
-  console.log(`SKIP  ${name} — ${why}`);
-};
 
 // --- Scoped DOM helpers ------------------------------------------------------
 // Every editor interaction is scoped to the single editor that owns
@@ -287,31 +283,6 @@ try {
   check('edit command opens the diagram-editor panel', Boolean(editor));
   const banner = await bannerDisplay();
   check('consent banner is not shown once consent is stored', banner === 'none', `display: ${banner}`);
-
-  // --- Duplicate semantics: best effort via the line context menu --------------------
-  let duplicated = false;
-  try {
-    await ev(`window.__dg.ui.setActivePanel(window.__dg.ui.getPanels().find(p=>p.getActiveRecord()?.guid===window.__rec))`);
-    await sleep(900);
-    const pos = await ev(`(()=>{const e=[...document.querySelectorAll('[class*=listitem-artifact]')].pop();if(!e)return null;const r=e.getBoundingClientRect();return [r.x+60,r.y+r.height/2]})()`);
-    if (pos) {
-      await t.cdp.Input.dispatchMouseEvent({ type: 'mouseMoved', x: pos[0], y: pos[1] });
-      await t.cdp.Input.dispatchMouseEvent({ type: 'mousePressed', x: pos[0], y: pos[1], button: 'right', clickCount: 1 });
-      await t.cdp.Input.dispatchMouseEvent({ type: 'mouseReleased', x: pos[0], y: pos[1], button: 'right', clickCount: 1 });
-      await sleep(900);
-      const menu = await ev(`(()=>{const e=[...document.querySelectorAll('div,span,li')].filter(e=>e.offsetParent&&/duplicate/i.test(e.textContent.trim())&&e.textContent.trim().length<30).pop();if(!e)return null;const r=e.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()`);
-      if (menu) { await t.click(...menu); await sleep(1500); duplicated = true; }
-    }
-  } catch { /* menu discovery is best effort */ }
-  if (duplicated) {
-    const dup = JSON.parse(await ev(`(async()=>{const p=window.__dg;const rec=p.data.getRecord(window.__rec);
-     const all=await rec.getLineItems(false);const arts=all.filter(i=>i.type==='artifact');
-     const tagged=arts.filter(i=>i.props&&i.props['dg-src']);
-     return JSON.stringify({arts:arts.length,tagged:tagged.length})})()`));
-    check('duplicated artifact carries no dg-src', dup.arts >= 3 && dup.tagged === 1, JSON.stringify(dup));
-  } else {
-    skip('duplicated artifact drops dg-src', 'no Duplicate entry in the line context menu; research t12-artifact.txt recorded copied keys []');
-  }
 } catch (err) {
   check('app test run', false, err.message);
 } finally {
@@ -344,5 +315,5 @@ try {
 }
 
 const failed = results.filter((r) => r.ok === false);
-console.log(`\n${results.filter((r) => r.ok === true).length} passed, ${failed.length} failed, ${results.filter((r) => r.ok === null).length} skipped`);
+console.log(`\n${results.filter((r) => r.ok === true).length} passed, ${failed.length} failed`);
 process.exit(failed.length > 0 ? 1 : 0);

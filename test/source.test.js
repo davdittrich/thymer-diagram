@@ -217,7 +217,7 @@ test('svgSizeCheck measures UTF-8 bytes and applies warn and refuse caps', () =>
   const warned = svgSizeCheck(warnHtml);
   assert.deepEqual({ warn: warned.warn, overLimit: warned.overLimit }, { warn: true, overLimit: false });
 
-  // Over the 2 MiB provisional cap.
+  // Over the 2 MiB cap.
   const huge = svgSizeCheck(artifactHtml('<svg>' + 'a'.repeat(2_097_152) + '</svg>'));
   assert.equal(huge.overLimit, true);
 });

@@ -62,8 +62,9 @@ vega        vegalite    wavedrom    wireviz
 * Diagram blocks may only contain plain text segments. Lines with mentions,
   references, date/time tags, or inline icons are skipped with an error naming
   the line.
-* Encoded artifact HTML over 512 KiB draws a warning; over 2 MiB (provisional)
-  the plugin refuses to save it and keeps the old picture.
+* Encoded artifact HTML over 512 KiB draws a warning; over 2 MiB the plugin
+  refuses to save it and keeps the old picture. Thymer's own limit is 30 MiB
+  (measured on desktop 1.0.20).
 * Pictures have a white background; dark-mode backgrounds are not supported.
 * There is no math type: write a TikZ diagram for a formula.
 * The block you opened is the only one Save changes, and only on **Save**.
