@@ -81,4 +81,5 @@ for (const type of TYPES) {
 }
 
 console.log(`\n${ok.length} ok, ${outages.length} outage(s)${outages.length ? ` [${outages.join(', ')}]` : ''}, ${failed.length} failed`);
-process.exit(failed.length > 0 ? 1 : 0);
+// A run where every type is an outage verified nothing.
+process.exit(failed.length > 0 || ok.length === 0 ? 1 : 0);

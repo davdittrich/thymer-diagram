@@ -1,5 +1,6 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { mountPanel } from '../src/panel.js';
 import { svgDataUri, hash } from '../src/source.js';
 import { makeRecord, makeBlock, makeUi, makeEvents } from './fake-thymer.js';
@@ -129,6 +130,20 @@ const grab = () => ({
 const promptButton = (label) => findByText(findByClass(dom, 'dg-prompt'), 'button', label);
 
 // --- Tests ------------------------------------------------------------------
+
+// The fake DOM has no CSS: a class rule that sets display beats [hidden] in a browser.
+test('every hideable element with a display rule also hides on [hidden]', () => {
+  const src = (name) => readFileSync(new URL(`../src/${name}`, import.meta.url), 'utf8');
+  const js = src('panel.js');
+  const css = src('panel.css');
+  const hideable = [...js.matchAll(/const (\w+) = el\('\w+', '([\w-]+)'\)/g)]
+    .filter(([, name]) => js.includes(`${name}.hidden`))
+    .map(([, , cls]) => cls);
+  assert.ok(hideable.includes('dg-consent'));
+  for (const cls of hideable) {
+    if (new RegExp(`\\.${cls} \\{[^}]*display:`).test(css)) assert.match(css, new RegExp(`\\.${cls}\\[hidden\\]`));
+  }
+});
 
 test('mounts with a title and lists diagram blocks, auto-selecting the first', async () => {
   const record = makeRecord();
