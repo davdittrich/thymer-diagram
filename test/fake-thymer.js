@@ -106,12 +106,14 @@ export function makeItem(guid, type, { segments = [], props = null, parent_guid 
 
 function insert(items, parentItem, afterItem, item) {
   // afterItem null means: first child of the parent, or top of page when there is no parent.
+  // Lines are found by guid: getLineItems hands out snapshots, as the real SDK hands out fresh objects.
+  const at = (ref) => items.findIndex((it) => it.guid === ref.guid);
   if (afterItem) {
-    const i = items.indexOf(afterItem);
+    const i = at(afterItem);
     return items.splice(i < 0 ? items.length : i + 1, 0, item);
   }
   if (parentItem) {
-    const p = items.indexOf(parentItem);
+    const p = at(parentItem);
     return items.splice(p < 0 ? items.length : p + 1, 0, item);
   }
   return items.unshift(item);

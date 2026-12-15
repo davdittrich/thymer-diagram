@@ -78,6 +78,12 @@ async function createTagged(record, parent, after, content, props) {
   return created;
 }
 
+// Parent and previous sibling for a new line that follows `line`. An artifact cannot be a parent, so it is always a sibling.
+async function placeAfter(record, line) {
+  const parent = line.parent_guid && line.parent_guid !== record.guid ? await line.getParent() : null;
+  return [parent === record ? null : parent, line];
+}
+
 // Writes props with a null hash, replaces the picture, then sets the hash: a failure in between leaves the picture marked outdated.
 async function updatePicture(artifact, type, html, props, sourceHash) {
   await setProps(artifact, { ...props, 'dg-hash': null });
@@ -87,10 +93,15 @@ async function updatePicture(artifact, type, html, props, sourceHash) {
 
 // Saves a v2 artifact: code first with a null hash, so any later failure leaves the
 // user's code stored and the picture marked outdated. expect (a string) turns a
-// changed live dg-code into an error with err.conflict = true.
-export function saveDiagram(record, artifact, type, html, code, hash, { expect } = {}) {
+// changed live dg-code into an error with err.conflict = true. A new diagram goes after the
+// line afterGuid names (top of the page when that line is not on the page).
+export function saveDiagram(record, artifact, type, html, code, hash, { expect, afterGuid } = {}) {
   const save = async () => {
-    if (!artifact) return createTagged(record, null, null, { title: type, html }, { 'dg-code': code, 'dg-hash': hash });
+    if (!artifact) {
+      const line = afterGuid && (await record.getLineItems(false)).find((item) => item.guid === afterGuid);
+      const [parent, after] = line ? await placeAfter(record, line) : [null, null];
+      return createTagged(record, parent, after, { title: type, html }, { 'dg-code': code, 'dg-hash': hash });
+    }
     if (typeof expect === 'string') {
       const live = (await record.getLineItems(false)).find((item) => item.guid === artifact.guid);
       if (codeOf(live) !== expect) {
@@ -138,8 +149,8 @@ export function adopt(record, block, existing, type, html, code, sourceHash) {
     } else if (existing) {
       await setProps(existing, tags);
     } else {
-      const parent = block.parent_guid && block.parent_guid !== record.guid ? await block.getParent() : null;
-      artifact = await createTagged(record, parent === record ? null : parent, block, { title: type, html }, tags);
+      const [parent, after] = await placeAfter(record, block);
+      artifact = await createTagged(record, parent, after, { title: type, html }, tags);
     }
     const again = await liveBlock(); // the user may have typed while the artifact was written
     if (again && !(await unchanged(again))) throw new Error('block changed while drawing');

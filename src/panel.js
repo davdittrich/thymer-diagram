@@ -380,7 +380,7 @@ export function mountPanel(panel, state) {
     let saved;
     try {
       // expect turns an edit made elsewhere since this diagram was opened into err.conflict.
-      saved = await saveDiagram(record, live, parsed.type, size.html, text, sourceHash, overwrite ? {} : { expect: openText });
+      saved = await saveDiagram(record, live, parsed.type, size.html, text, sourceHash, { afterGuid: caretGuid, ...(overwrite ? {} : { expect: openText }) });
     } catch (err) {
       if (err.conflict) {
         showPrompt('The diagram changed outside the panel.', 'Reload', 'Overwrite',
@@ -457,10 +457,24 @@ export function mountPanel(panel, state) {
     if (dirty()) select.value = String(currentIndex); // Stay restores the view
   });
 
+  // Thymer has no caret API and draws its own caret (the browser selection stays empty). The panel steals
+  // focus, so remember the last note line the user pointed at or typed in. A note line is
+  // .listitem[data-guid]; Thymer marks the one that holds the caret with .listitem-with-caret.
+  // A new diagram is saved after that line.
+  let caretGuid = null;
+  const remember = (line) => { if (line && !root.contains(line)) caretGuid = line.getAttribute('data-guid'); };
+  const onPointer = (event) => remember(event.composedPath().find((n) => n.nodeType === 1 && n.matches('.listitem[data-guid]')));
+  const onKey = () => remember(document.querySelector('.listitem-with-caret[data-guid]'));
+  document.addEventListener('pointerdown', onPointer, true);
+  document.addEventListener('keyup', onKey, true);
+  onKey(); // the caret may already sit in the note when the command opens the panel
+
   // Clean up when this panel closes or navigates away.
   const handlerIds = [];
   const onPanelEvent = (event) => {
     if (event.panel === panel || !root.isConnected) {
+      document.removeEventListener('pointerdown', onPointer, true);
+      document.removeEventListener('keyup', onKey, true);
       abortInflight();
       clearTimeout(debounceTimer);
       for (const id of handlerIds.splice(0)) state.events.off(id);

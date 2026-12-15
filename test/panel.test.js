@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { mountPanel } from '../src/panel.js';
 import { svgDataUri, hash } from '../src/source.js';
-import { makeRecord, makeBlock, makeDiagram, makeUi, makeEvents } from './fake-thymer.js';
+import { makeRecord, makeItem, makeBlock, makeDiagram, makeUi, makeEvents, textSegs } from './fake-thymer.js';
 
 // --- Minimal DOM fake -------------------------------------------------------
 
@@ -22,6 +22,7 @@ function makeEl(tag) {
     isConnected: true,
     _listeners: {},
     appendChild(child) { node.children.push(child); return child; },
+    contains(other) { return other === node || node.children.some((c) => c.contains?.(other)); },
     prepend(child) { node.children.unshift(child); },
     replaceChildren(...children) { node.children = children; },
     addEventListener(type, fn) { (node._listeners[type] ??= []).push(fn); },
@@ -67,6 +68,8 @@ const originals = {};
 let dom;
 let store;
 let fetches;
+let docListeners;
+let caretLine; // the element Thymer marks with .listitem-with-caret
 
 function installStorage(mode = 'map') {
   if (mode === 'throwing') {
@@ -86,7 +89,14 @@ beforeEach(() => {
   originals.localStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
   originals.fetch = globalThis.fetch;
   dom = makeEl('div');
-  globalThis.document = { createElement: makeEl };
+  docListeners = {};
+  caretLine = null;
+  globalThis.document = {
+    createElement: makeEl,
+    addEventListener(type, fn) { (docListeners[type] ??= new Set()).add(fn); },
+    removeEventListener(type, fn) { docListeners[type]?.delete(fn); },
+    querySelector: (selector) => (selector === '.listitem-with-caret[data-guid]' ? caretLine : null),
+  };
   installStorage();
   fetches = [];
   globalThis.fetch = async (url) => { fetches.push(url); return svgResponse(); };
@@ -438,6 +448,84 @@ test('a page with no diagrams loads the starter source for a new diagram', async
   assert.equal(textarea.value, 'mermaid\ngraph LR\n  A --> B');
   assert.equal(saveBtn.disabled, false);
   assert.equal(select.disabled, true);
+});
+
+// A note line element (outside the panel unless `inside`).
+const noteLine = (guid, { inside = false } = {}) => {
+  const line = makeEl('div');
+  line.nodeType = 1;
+  line.matches = (selector) => selector === '.listitem[data-guid]';
+  line.getAttribute = () => guid;
+  if (inside) dom.appendChild(line);
+  return line;
+};
+const emit = (type, event = {}) => { for (const fn of docListeners[type] ?? []) fn(event); };
+// The user clicks into this note line (the event path runs from a child up to the line).
+const caretIn = (guid, opts) => emit('pointerdown', { composedPath: () => [{ nodeType: 3 }, noteLine(guid, opts)] });
+// The user types or moves with the keys: Thymer marks the caret line.
+const caretKey = (guid) => { caretLine = noteLine(guid); emit('keyup'); };
+
+test('Save on a new diagram goes after the note line the caret was last in', async () => {
+  const record = makeRecord();
+  const lines = ['l1', 'l2', 'l3'].map((g) => makeItem(g, 'text', { segments: textSegs(g), record }));
+  record.items.push(...lines);
+  setup({ record, consent: true });
+  await settle();
+
+  caretIn('l1');
+  caretIn('l2');
+  caretIn('l3', { inside: true }); // a click inside the panel itself is not a note position
+  fire(grab().saveBtn, 'click');
+  await settle();
+
+  const art = artifacts(record)[0];
+  assert.equal(record.items.indexOf(art), record.items.indexOf(lines[1]) + 1);
+});
+
+test('Save on a new diagram follows the caret moved with the keys', async () => {
+  const record = makeRecord();
+  const lines = ['l1', 'l2', 'l3'].map((g) => makeItem(g, 'text', { segments: textSegs(g), record }));
+  record.items.push(...lines);
+  caretLine = noteLine('l1'); // already there when the panel opens
+  setup({ record, consent: true });
+  await settle();
+
+  caretKey('l3');
+  fire(grab().saveBtn, 'click');
+  await settle();
+  assert.equal(record.items.indexOf(artifacts(record)[0]), record.items.indexOf(lines[2]) + 1);
+});
+
+test('a caret line that is already marked when the panel opens counts', async () => {
+  const record = makeRecord();
+  const lines = ['l1', 'l2'].map((g) => makeItem(g, 'text', { segments: textSegs(g), record }));
+  record.items.push(...lines);
+  caretLine = noteLine('l2');
+  setup({ record, consent: true });
+  await settle();
+  fire(grab().saveBtn, 'click');
+  await settle();
+  assert.equal(record.items.indexOf(artifacts(record)[0]), 2);
+});
+
+test('Save on a new diagram goes to the top when the caret never entered the note', async () => {
+  const record = makeRecord();
+  record.items.push(makeItem('l1', 'text', { segments: textSegs('l1'), record }));
+  setup({ record, consent: true });
+  await settle();
+
+  fire(grab().saveBtn, 'click');
+  await settle();
+  assert.equal(record.items.indexOf(artifacts(record)[0]), 0);
+});
+
+test('closing the panel removes its caret listeners', async () => {
+  const record = makeRecord();
+  const { events, panel } = setup({ record, consent: true });
+  await settle();
+  assert.deepEqual([docListeners.pointerdown.size, docListeners.keyup.size], [1, 1]);
+  events.emit('panel.closed', { panel });
+  assert.deepEqual([docListeners.pointerdown.size, docListeners.keyup.size], [0, 0]);
 });
 
 test('Save on a new diagram creates one artifact line, binds it, and never duplicates on retry', async () => {

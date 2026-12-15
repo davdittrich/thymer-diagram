@@ -295,15 +295,24 @@ ${detail}` : ""}`);
     return created;
   }
   __name(createTagged, "createTagged");
+  async function placeAfter(record, line) {
+    const parent = line.parent_guid && line.parent_guid !== record.guid ? await line.getParent() : null;
+    return [parent === record ? null : parent, line];
+  }
+  __name(placeAfter, "placeAfter");
   async function updatePicture(artifact, type, html, props, sourceHash) {
     await setProps(artifact, { ...props, "dg-hash": null });
     if (!await artifact.updateArtifact({ html, title: type })) throw new Error("could not update the artifact");
     await setProps(artifact, { "dg-hash": sourceHash });
   }
   __name(updatePicture, "updatePicture");
-  function saveDiagram(record, artifact, type, html, code, hash2, { expect } = {}) {
+  function saveDiagram(record, artifact, type, html, code, hash2, { expect, afterGuid } = {}) {
     const save = /* @__PURE__ */ __name(async () => {
-      if (!artifact) return createTagged(record, null, null, { title: type, html }, { "dg-code": code, "dg-hash": hash2 });
+      if (!artifact) {
+        const line = afterGuid && (await record.getLineItems(false)).find((item) => item.guid === afterGuid);
+        const [parent, after] = line ? await placeAfter(record, line) : [null, null];
+        return createTagged(record, parent, after, { title: type, html }, { "dg-code": code, "dg-hash": hash2 });
+      }
       if (typeof expect === "string") {
         const live = (await record.getLineItems(false)).find((item) => item.guid === artifact.guid);
         if (codeOf(live) !== expect) {
@@ -348,8 +357,8 @@ ${detail}` : ""}`);
       } else if (existing) {
         await setProps(existing, tags);
       } else {
-        const parent = block.parent_guid && block.parent_guid !== record.guid ? await block.getParent() : null;
-        artifact = await createTagged(record, parent === record ? null : parent, block, { title: type, html }, tags);
+        const [parent, after] = await placeAfter(record, block);
+        artifact = await createTagged(record, parent, after, { title: type, html }, tags);
       }
       const again = await liveBlock();
       if (again && !await unchanged(again)) throw new Error("block changed while drawing");
@@ -871,7 +880,7 @@ First error: ${firstError}`;
       }
       let saved;
       try {
-        saved = await saveDiagram(record, live, parsed.type, size.html, text, sourceHash, overwrite ? {} : { expect: openText });
+        saved = await saveDiagram(record, live, parsed.type, size.html, text, sourceHash, { afterGuid: caretGuid, ...overwrite ? {} : { expect: openText } });
       } catch (err) {
         if (err.conflict) {
           showPrompt(
@@ -949,9 +958,20 @@ First error: ${firstError}`;
       guardUnsaved(() => loadIndex(index));
       if (dirty()) select.value = String(currentIndex);
     });
+    let caretGuid = null;
+    const remember = /* @__PURE__ */ __name((line) => {
+      if (line && !root.contains(line)) caretGuid = line.getAttribute("data-guid");
+    }, "remember");
+    const onPointer = /* @__PURE__ */ __name((event) => remember(event.composedPath().find((n) => n.nodeType === 1 && n.matches(".listitem[data-guid]"))), "onPointer");
+    const onKey = /* @__PURE__ */ __name(() => remember(document.querySelector(".listitem-with-caret[data-guid]")), "onKey");
+    document.addEventListener("pointerdown", onPointer, true);
+    document.addEventListener("keyup", onKey, true);
+    onKey();
     const handlerIds = [];
     const onPanelEvent = /* @__PURE__ */ __name((event) => {
       if (event.panel === panel || !root.isConnected) {
+        document.removeEventListener("pointerdown", onPointer, true);
+        document.removeEventListener("keyup", onKey, true);
         abortInflight();
         clearTimeout(debounceTimer);
         for (const id of handlerIds.splice(0)) state.events.off(id);

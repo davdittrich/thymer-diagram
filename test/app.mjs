@@ -353,6 +353,31 @@ try {
   const shown = await ev(`(()=>{${SHADOW_FIND} const e=find(document,'.dg-error')??find(document,'.dg-warn');return e&&!e.hidden?e.textContent:''})()`);
   check('panel Save updates the one existing picture, its source and its dg-hash',
     Boolean(redrawn) && JSON.parse(after).count === 1 && JSON.parse(after).code === edited && shown === '', `${after} error=${JSON.stringify(shown)}`);
+
+  // --- A new diagram lands after the line the caret was in -----------------------------
+  // A narrow window shows one panel at a time, which would hide the note: widen it for this step.
+  await t.cdp.Emulation.setDeviceMetricsOverride({ width: 1800, height: 1000, deviceScaleFactor: 1, mobile: false });
+  await sleep(1500);
+  const known = await ev(`(async()=>{const rec=window.__dg.data.getRecord(window.__rec);
+   const items=await rec.getLineItems(false);let after=items.filter(i=>!i.parent_guid||i.parent_guid===rec.guid).pop();const guids=[];
+   for(const text of ['CARET-A','CARET-B','CARET-C']){const l=await rec.createLineItem(null,after,'text',[{type:'text',text}],null);guids.push(l.guid);after=l}
+   return JSON.stringify({guids,artifacts:items.filter(i=>i.type==='artifact').map(i=>i.guid)})})()`);
+  const { guids: caretLines, artifacts: knownArts } = JSON.parse(known);
+  await sleep(1000);
+  const spot = await poll(() => ev(`(()=>{${SHADOW_FIND} const e=find(document,'.listitem[data-guid="${caretLines[1]}"]');if(!e)return null;
+   e.scrollIntoView({block:'center'});const r=(e.querySelector('.line-div')||e).getBoundingClientRect();return JSON.stringify([r.x+20,r.y+r.height/2])})()`), 10000);
+  check('the middle note line is on screen', Boolean(spot), String(spot));
+  await t.click(...JSON.parse(spot));
+  await sleep(500);
+  await ev(`(()=>{${SHADOW_FIND} const panel=find(document,'.dg-panel');
+   [...panel.querySelectorAll('button')].find(b=>b.textContent==='New diagram').click();return 1})()`);
+  await sleep(500);
+  await ev(`(()=>{${SHADOW_FIND} const panel=find(document,'.dg-panel');[...panel.querySelectorAll('button')].find(b=>b.textContent==='Save').click();return 1})()`);
+  const placed = await poll(() => ev(`(async()=>{const rec=window.__dg.data.getRecord(window.__rec);
+   const items=await rec.getLineItems(false);const at=items.findIndex(i=>i.type==='artifact'&&!${JSON.stringify(knownArts)}.includes(i.guid));
+   if(at<0)return null;return JSON.stringify({before:items[at-1]?.guid,expected:${JSON.stringify(caretLines[1])}})})()`), 30000);
+  check('a new diagram saved from the panel goes after the line with the caret', Boolean(placed) && JSON.parse(placed).before === caretLines[1], String(placed));
+  await t.cdp.Emulation.clearDeviceMetricsOverride();
 } catch (err) {
   check('app test run', false, err.message);
 } finally {

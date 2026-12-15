@@ -204,6 +204,30 @@ test('saveDiagram() creates a top-level artifact and sets code and hash', async 
   assert.deepEqual(record.calls.creates.map((c) => [c.parent, c.after]), [[null, null]]);
 });
 
+test('saveDiagram() afterGuid puts a new artifact after that line, under its parent', async () => {
+  const record = makeRecord();
+  const first = makeItem('l1', 'text', { segments: textSegs('first'), record });
+  const wrap = makeItem('wrap', 'text', { segments: textSegs('list'), record });
+  const nested = makeItem('n1', 'text', { segments: textSegs('item'), parent_guid: 'wrap', record });
+  record.items.push(first, wrap, nested, makeItem('last', 'text', { segments: textSegs('end'), record }));
+
+  const flat = await saveDiagram(record, null, 'dot', '<img>', 'dot\na->b', 'h1', { afterGuid: 'l1' });
+  assert.equal(flat.parent_guid, null);
+  assert.ok(sitsAfter(record, flat, first));
+
+  const inner = await saveDiagram(record, null, 'dot', '<img>', 'dot\nb->c', 'h2', { afterGuid: 'n1' });
+  assert.equal(inner.parent_guid, 'wrap');
+  assert.ok(sitsAfter(record, inner, nested));
+});
+
+test('saveDiagram() afterGuid that is not on the page falls back to the top', async () => {
+  const record = makeRecord();
+  record.items.push(makeItem('l1', 'text', { segments: textSegs('first'), record }));
+  const art = await saveDiagram(record, null, 'dot', '<img>', 'dot\na->b', 'h1', { afterGuid: 'gone' });
+  assert.equal(art.parent_guid, null);
+  assert.deepEqual(record.calls.creates.map((c) => [c.parent, c.after]), [[null, null]]);
+});
+
 test('saveDiagram() deletes a new artifact when setting properties fails or throws', async () => {
   const record = makeRecord();
   record.failMeta = true;
