@@ -1,6 +1,6 @@
-import { parse, hash, svgDataUri, sizedArtifact, pictureLimitMessage } from './source.js';
+import { parse, hash, svgDataUri, sizedArtifact, pictureLimitMessage, pictureWarnMessage, TITLE } from './source.js';
 import { validateServer, isLoopbackUrl, render } from './kroki.js';
-import { diagrams, diagramArtifacts, saveDiagram } from './page.js';
+import { diagrams, diagramArtifacts, saveDiagram, codeOf } from './page.js';
 import { hasConsent, rememberConsent } from './consent.js';
 
 const AUTO_PREVIEW_MS = 800;
@@ -9,7 +9,7 @@ const STARTER = 'mermaid\ngraph LR\n  A --> B';
 // Mounts the diagram editor into a Thymer side panel.
 export function mountPanel(panel, state) {
   const root = panel.getElement();
-  panel.setTitle('Diagrams as Code');
+  panel.setTitle(TITLE);
 
   const el = (tag, cls) => {
     const node = document.createElement(tag);
@@ -87,6 +87,13 @@ export function mountPanel(panel, state) {
   let loadFailed = false; // the last list read failed: Switch retries it
 
   const dirty = () => record !== null && textarea.value !== loadedText;
+
+  // The editor text, the text that counts as clean, and the dg-code stored for it (null: nothing stored).
+  function setEditor(text, stored) {
+    textarea.value = text;
+    loadedText = text;
+    openText = stored;
+  }
 
   let serverError = ''; // an invalid server URL stays visible across diagram loads
   let previewError = false; // a preview may clear only what a preview raised
@@ -235,9 +242,7 @@ export function mountPanel(panel, state) {
     }
     if (view !== mine) return;
     if (!live) {
-      textarea.value = '';
-      loadedText = '';
-      openText = null;
+      setEditor('', null);
       showError(failure || 'The diagram was deleted on the page.');
       setEditingEnabled(false);
       newBtn.disabled = false; // New diagram is the way off a missing diagram
@@ -245,11 +250,9 @@ export function mountPanel(panel, state) {
       return;
     }
     currentArtifact = live;
-    const text = live.props['dg-code'];
+    const text = codeOf(live);
     clearError();
-    textarea.value = text;
-    loadedText = text;
-    openText = text;
+    setEditor(text, text);
     setEditingEnabled(true);
     updateSwitchState();
     if (autoBox.checked && granted()) await doRender();
@@ -266,9 +269,7 @@ export function mountPanel(panel, state) {
     currentArtifact = null;
     currentIndex = -1;
     select.value = '';
-    textarea.value = STARTER;
-    loadedText = STARTER;
-    openText = null;
+    setEditor(STARTER, null);
     clearError();
     setEditingEnabled(true);
     updateSwitchState();
@@ -283,7 +284,7 @@ export function mountPanel(panel, state) {
     artifacts.forEach((item, i) => {
       const option = el('option');
       option.value = String(i);
-      option.textContent = `#${i + 1} ${typeOf(item.props['dg-code'])}`;
+      option.textContent = `#${i + 1} ${typeOf(codeOf(item))}`;
       select.appendChild(option);
     });
     const hint = typed > 0 ? `Run Draw to convert ${typed} code block(s).` : '';
@@ -306,9 +307,7 @@ export function mountPanel(panel, state) {
       artifacts = [];
       currentArtifact = null;
       select.replaceChildren();
-      textarea.value = '';
-      loadedText = '';
-      openText = null;
+      setEditor('', null);
       clearPreview();
       showError(err.message);
       updateSwitchState();
@@ -392,7 +391,7 @@ export function mountPanel(panel, state) {
       showError(err.message);
       // The code may be stored although the picture failed: a retry must compare against it.
       const stored = live && (await findLive(live.guid).catch(() => null));
-      if (stored?.props['dg-code'] === text) openText = text;
+      if (codeOf(stored) === text) openText = text;
       return;
     }
 
@@ -411,7 +410,7 @@ export function mountPanel(panel, state) {
       currentArtifact = artifacts[currentIndex] ?? saved;
       select.value = String(currentIndex);
     }
-    if (size.warn) showError(`Picture is over 512 KiB (${size.bytes} bytes) but was saved.`, true);
+    if (size.warn) showError(pictureWarnMessage(size.bytes), true);
     else clearError();
   }
 

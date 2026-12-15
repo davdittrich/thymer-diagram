@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   TYPES, normalize, firstLineText, parse, linesFromBlock, hash,
-  svgDataUri, artifactHtml, svgSizeCheck, sizedArtifact,
+  svgDataUri, sizedArtifact, pictureWarnMessage, WARN_PICTURE_BYTES, TITLE,
 } from '../src/source.js';
 
 const textItem = (...segments) => ({ type: 'text', segments });
@@ -197,39 +197,40 @@ test('svgDataUri decodes back to the SVG and stays smaller than encodeURICompone
   assert.ok(uri.length < 'data:image/svg+xml;charset=utf-8,'.length + encodeURIComponent(svg).length);
 });
 
-test('artifactHtml embeds the data URI in a quoted img with white background', () => {
-  const html = artifactHtml('<svg><rect/></svg>');
+test('sizedArtifact embeds the data URI in a quoted img with white background', () => {
+  const { html } = sizedArtifact('<svg><rect/></svg>');
   assert.ok(html.includes(`src="${svgDataUri('<svg><rect/></svg>')}"`));
   assert.ok(html.includes('style="max-width:100%;height:auto;display:block;background:#fff;"'));
   assert.ok(html.startsWith('<img '));
 });
 
-test('svgSizeCheck measures UTF-8 bytes and applies warn and refuse caps', () => {
-  const smallHtml = artifactHtml('<svg/>');
+test('sizedArtifact measures UTF-8 bytes and applies warn and refuse caps', () => {
+  const small = sizedArtifact('<svg/>');
+  const smallHtml = small.html;
   // ASCII only, so character length equals byte count.
   assert.match(smallHtml, /^[\x00-\x7F]*$/);
-  const small = svgSizeCheck(smallHtml);
   assert.equal(small.bytes, smallHtml.length);
   assert.deepEqual({ warn: small.warn, overLimit: small.overLimit }, { warn: false, overLimit: false });
 
   // Each 'é' stays raw (2 UTF-8 bytes): 50k of them are about 100 KB, under the cap.
-  const wideHtml = artifactHtml('<svg>' + 'é'.repeat(50_000) + '</svg>');
-  const wide = svgSizeCheck(wideHtml);
+  const wide = sizedArtifact('<svg>' + 'é'.repeat(50_000) + '</svg>');
+  const wideHtml = wide.html;
   assert.equal(wide.bytes, new TextEncoder().encode(wideHtml).length);
   assert.ok(wide.bytes > wideHtml.length);
   assert.ok(wide.bytes < 524_288);
   assert.deepEqual({ warn: wide.warn, overLimit: wide.overLimit }, { warn: false, overLimit: false });
 
   // 300k 'é' -> about 600k bytes clears the 524,288-byte warning cap.
-  const warnHtml = artifactHtml('<svg>' + 'é'.repeat(300_000) + '</svg>');
-  const warned = svgSizeCheck(warnHtml);
+  const warned = sizedArtifact('<svg>' + 'é'.repeat(300_000) + '</svg>');
   assert.deepEqual({ warn: warned.warn, overLimit: warned.overLimit }, { warn: true, overLimit: false });
 
   // Over the 2 MiB cap.
-  const huge = svgSizeCheck(artifactHtml('<svg>' + 'a'.repeat(2_097_152) + '</svg>'));
+  const huge = sizedArtifact('<svg>' + 'a'.repeat(2_097_152) + '</svg>');
   assert.equal(huge.overLimit, true);
 });
-test('sizedArtifact returns the artifact html with its size verdict', () => {
-  const html = artifactHtml('<svg/>');
-  assert.deepEqual(sizedArtifact('<svg/>'), { html, ...svgSizeCheck(html) });
+
+test('the warning message and the shared title keep their wording', () => {
+  assert.equal(WARN_PICTURE_BYTES, 524_288);
+  assert.equal(pictureWarnMessage(600_000), 'Picture is over 512 KiB (600000 bytes) but was saved.');
+  assert.equal(TITLE, 'Diagrams as Code');
 });

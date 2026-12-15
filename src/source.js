@@ -76,21 +76,19 @@ export function svgDataUri(svg) {
   return `data:image/svg+xml;charset=utf-8,${escaped}`;
 }
 
-export function artifactHtml(svg) {
-  return `<img src="${svgDataUri(svg)}" style="max-width:100%;height:auto;display:block;background:#fff;">`;
-}
+export const TITLE = 'Diagrams as Code';
 
 export const MAX_PICTURE_BYTES = 2_097_152;
+export const WARN_PICTURE_BYTES = 524_288;
 
 export const pictureLimitMessage = (bytes) =>
   `Picture is over the ${MAX_PICTURE_BYTES / 2 ** 20} MiB limit${bytes === undefined ? '' : ` (${bytes} bytes)`}`;
 
-export function svgSizeCheck(html) {
-  const bytes = new TextEncoder().encode(html).length;
-  return { bytes, warn: bytes > 524_288, overLimit: bytes > MAX_PICTURE_BYTES };
-}
+export const pictureWarnMessage = (bytes) =>
+  `Picture is over ${WARN_PICTURE_BYTES / 2 ** 10} KiB (${bytes} bytes) but was saved.`;
 
 export function sizedArtifact(svg) {
-  const html = artifactHtml(svg);
-  return { html, ...svgSizeCheck(html) };
+  const html = `<img src="${svgDataUri(svg)}" style="max-width:100%;height:auto;display:block;background:#fff;">`;
+  const bytes = new TextEncoder().encode(html).length;
+  return { html, bytes, warn: bytes > WARN_PICTURE_BYTES, overLimit: bytes > MAX_PICTURE_BYTES };
 }

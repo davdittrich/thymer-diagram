@@ -31,7 +31,10 @@ export function picture(items, block) {
   return matches.find((item) => item.parent_guid === block.parent_guid) ?? matches[0];
 }
 
-const isCode = (item) => item.type === 'artifact' && typeof item.props?.['dg-code'] === 'string';
+// The one place that knows how an artifact stores its diagram: dg-code (source) and dg-hash (source hash of the drawn picture).
+export const codeOf = (item) => item?.props?.['dg-code'];
+export const hashOf = (item) => item?.props?.['dg-hash'];
+const isCode = (item) => item.type === 'artifact' && typeof codeOf(item) === 'string';
 
 // Artifacts that hold their own diagram source, in page order.
 export const diagramArtifacts = (items) => items.filter(isCode);
@@ -75,6 +78,13 @@ async function createTagged(record, parent, after, content, props) {
   return created;
 }
 
+// Writes props with a null hash, replaces the picture, then sets the hash: a failure in between leaves the picture marked outdated.
+async function updatePicture(artifact, type, html, props, sourceHash) {
+  await setProps(artifact, { ...props, 'dg-hash': null });
+  if (!(await artifact.updateArtifact({ html, title: type }))) throw new Error('could not update the artifact');
+  await setProps(artifact, { 'dg-hash': sourceHash });
+}
+
 // Saves a v2 artifact: code first with a null hash, so any later failure leaves the
 // user's code stored and the picture marked outdated. expect (a string) turns a
 // changed live dg-code into an error with err.conflict = true.
@@ -83,13 +93,11 @@ export function saveDiagram(record, artifact, type, html, code, hash, { expect }
     if (!artifact) return createTagged(record, null, null, { title: type, html }, { 'dg-code': code, 'dg-hash': hash });
     if (typeof expect === 'string') {
       const live = (await record.getLineItems(false)).find((item) => item.guid === artifact.guid);
-      if (live?.props?.['dg-code'] !== expect) {
+      if (codeOf(live) !== expect) {
         throw Object.assign(new Error('diagram changed while drawing'), { conflict: true });
       }
     }
-    await setProps(artifact, { 'dg-code': code, 'dg-hash': null });
-    if (!(await artifact.updateArtifact({ html, title: type }))) throw new Error('could not update the artifact');
-    await setProps(artifact, { 'dg-hash': hash });
+    await updatePicture(artifact, type, html, { 'dg-code': code }, hash);
     return artifact;
   };
   return artifact ? enqueue(artifact.guid, save) : save();
@@ -114,7 +122,7 @@ export function adopt(record, block, existing, type, html, code, sourceHash) {
       // Resume: remove the block only while it still holds what the artifact stored.
       // Newer text (or a half deleted block) stays, and the artifact stops naming it.
       const { text } = linesFromBlock(live);
-      if (text !== null && (await hash(text)) === (await hash(existing.props['dg-code']))) {
+      if (text !== null && (await hash(text)) === (await hash(codeOf(existing)))) {
         await removeBlock(live);
         await setProps(existing, { 'dg-src': null }).catch(() => {}); // best effort, as after a fresh conversion
       } else {
@@ -126,9 +134,7 @@ export function adopt(record, block, existing, type, html, code, sourceHash) {
     const tags = { 'dg-code': code, 'dg-hash': sourceHash, 'dg-src': block.guid };
     let artifact = existing;
     if (existing && html) {
-      await setProps(existing, { ...tags, 'dg-hash': null });
-      if (!(await existing.updateArtifact({ html, title: type }))) throw new Error('could not update the artifact');
-      await setProps(existing, { 'dg-hash': sourceHash });
+      await updatePicture(existing, type, html, tags, sourceHash);
     } else if (existing) {
       await setProps(existing, tags);
     } else {

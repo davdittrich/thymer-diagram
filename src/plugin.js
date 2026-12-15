@@ -2,6 +2,7 @@ import panelCss from './panel.css';
 import { drawPage } from './draw.js';
 import { mountPanel } from './panel.js';
 import { hasConsent, rememberConsent } from './consent.js';
+import { TITLE } from './source.js';
 
 const DEFAULT_KROKI_URL = 'https://kroki.io';
 
@@ -32,7 +33,7 @@ export class Plugin extends AppPlugin {
       const record = this.ui.getActivePanel()?.getActiveRecord();
       if (!record) {
         this.ui.addToaster({
-          title: 'Diagrams as Code',
+          title: TITLE,
           message: 'Open a page first.',
           dismissible: true,
         });

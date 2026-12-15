@@ -1,7 +1,9 @@
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { drawPage } from '../src/draw.js';
-import { hash, artifactHtml } from '../src/source.js';
+import { hash, sizedArtifact } from '../src/source.js';
+
+const artifactHtml = (svg) => sizedArtifact(svg).html;
 import { makeRecord, makeBlock, makeItem, makeUi } from './fake-thymer.js';
 
 const realFetch = globalThis.fetch;

@@ -126,14 +126,14 @@ that text outside your end-to-end encrypted workspace.
 
 * **Given:** a page is open, the plugin is installed, and the network works.
 * **When:** you open the panel, choose a new diagram, type, and save.
-* **Then:** the plugin inserts a code block at the top of the page with your
-  normalized text and an artifact line below it.
+* **Then:** the plugin adds one artifact line. Its `dg-code` property holds
+  your text. Version 0.1.0 inserted a code block above the line.
 
 ### CUJ 2: Edit a diagram
 
-* **Given:** a page with a diagram block and its artifact line.
+* **Given:** a page with a diagram artifact line.
 * **When:** you open it in the panel, change the text, and save.
-* **Then:** the same block and the same artifact line change. The plugin adds
+* **Then:** the same artifact line changes, source and picture. The plugin adds
   no new line.
 
 ### CUJ 3: Draw pasted blocks

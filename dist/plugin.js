@@ -126,20 +126,15 @@ var plugins = (() => {
     return `data:image/svg+xml;charset=utf-8,${escaped}`;
   }
   __name(svgDataUri, "svgDataUri");
-  function artifactHtml(svg) {
-    return `<img src="${svgDataUri(svg)}" style="max-width:100%;height:auto;display:block;background:#fff;">`;
-  }
-  __name(artifactHtml, "artifactHtml");
+  var TITLE = "Diagrams as Code";
   var MAX_PICTURE_BYTES = 2097152;
+  var WARN_PICTURE_BYTES = 524288;
   var pictureLimitMessage = /* @__PURE__ */ __name((bytes) => `Picture is over the ${MAX_PICTURE_BYTES / 2 ** 20} MiB limit${bytes === void 0 ? "" : ` (${bytes} bytes)`}`, "pictureLimitMessage");
-  function svgSizeCheck(html) {
-    const bytes = new TextEncoder().encode(html).length;
-    return { bytes, warn: bytes > 524288, overLimit: bytes > MAX_PICTURE_BYTES };
-  }
-  __name(svgSizeCheck, "svgSizeCheck");
+  var pictureWarnMessage = /* @__PURE__ */ __name((bytes) => `Picture is over ${WARN_PICTURE_BYTES / 2 ** 10} KiB (${bytes} bytes) but was saved.`, "pictureWarnMessage");
   function sizedArtifact(svg) {
-    const html = artifactHtml(svg);
-    return { html, ...svgSizeCheck(html) };
+    const html = `<img src="${svgDataUri(svg)}" style="max-width:100%;height:auto;display:block;background:#fff;">`;
+    const bytes = new TextEncoder().encode(html).length;
+    return { html, bytes, warn: bytes > WARN_PICTURE_BYTES, overLimit: bytes > MAX_PICTURE_BYTES };
   }
   __name(sizedArtifact, "sizedArtifact");
 
@@ -258,7 +253,9 @@ ${detail}` : ""}`);
     return matches.find((item) => item.parent_guid === block.parent_guid) ?? matches[0];
   }
   __name(picture, "picture");
-  var isCode = /* @__PURE__ */ __name((item) => item.type === "artifact" && typeof item.props?.["dg-code"] === "string", "isCode");
+  var codeOf = /* @__PURE__ */ __name((item) => item?.props?.["dg-code"], "codeOf");
+  var hashOf = /* @__PURE__ */ __name((item) => item?.props?.["dg-hash"], "hashOf");
+  var isCode = /* @__PURE__ */ __name((item) => item.type === "artifact" && typeof codeOf(item) === "string", "isCode");
   var diagramArtifacts = /* @__PURE__ */ __name((items) => items.filter(isCode), "diagramArtifacts");
   async function removeBlock(block) {
     const { descendants } = await block.getTreeContext();
@@ -298,18 +295,22 @@ ${detail}` : ""}`);
     return created;
   }
   __name(createTagged, "createTagged");
+  async function updatePicture(artifact, type, html, props, sourceHash) {
+    await setProps(artifact, { ...props, "dg-hash": null });
+    if (!await artifact.updateArtifact({ html, title: type })) throw new Error("could not update the artifact");
+    await setProps(artifact, { "dg-hash": sourceHash });
+  }
+  __name(updatePicture, "updatePicture");
   function saveDiagram(record, artifact, type, html, code, hash2, { expect } = {}) {
     const save = /* @__PURE__ */ __name(async () => {
       if (!artifact) return createTagged(record, null, null, { title: type, html }, { "dg-code": code, "dg-hash": hash2 });
       if (typeof expect === "string") {
         const live = (await record.getLineItems(false)).find((item) => item.guid === artifact.guid);
-        if (live?.props?.["dg-code"] !== expect) {
+        if (codeOf(live) !== expect) {
           throw Object.assign(new Error("diagram changed while drawing"), { conflict: true });
         }
       }
-      await setProps(artifact, { "dg-code": code, "dg-hash": null });
-      if (!await artifact.updateArtifact({ html, title: type })) throw new Error("could not update the artifact");
-      await setProps(artifact, { "dg-hash": hash2 });
+      await updatePicture(artifact, type, html, { "dg-code": code }, hash2);
       return artifact;
     }, "save");
     return artifact ? enqueue(artifact.guid, save) : save();
@@ -330,7 +331,7 @@ ${detail}` : ""}`);
       if (!live) return existing;
       if (isCode(existing ?? {})) {
         const { text } = linesFromBlock(live);
-        if (text !== null && await hash(text) === await hash(existing.props["dg-code"])) {
+        if (text !== null && await hash(text) === await hash(codeOf(existing))) {
           await removeBlock(live);
           await setProps(existing, { "dg-src": null }).catch(() => {
           });
@@ -343,9 +344,7 @@ ${detail}` : ""}`);
       const tags = { "dg-code": code, "dg-hash": sourceHash, "dg-src": block.guid };
       let artifact = existing;
       if (existing && html) {
-        await setProps(existing, { ...tags, "dg-hash": null });
-        if (!await existing.updateArtifact({ html, title: type })) throw new Error("could not update the artifact");
-        await setProps(existing, { "dg-hash": sourceHash });
+        await updatePicture(existing, type, html, tags, sourceHash);
       } else if (existing) {
         await setProps(existing, tags);
       } else {
@@ -365,14 +364,13 @@ ${detail}` : ""}`);
 
   // src/draw.js
   var CONCURRENCY = 3;
-  var TOAST_TITLE = "Diagrams as Code";
   var isTransient = /* @__PURE__ */ __name((err) => [502, 503, 504].includes(err.status) || err.cause instanceof TypeError, "isTransient");
   async function drawPage(record, server, ui, consentFn, retryMs = 1e3) {
     let base;
     try {
       base = validateServer(server);
     } catch (err) {
-      ui.addToaster({ title: TOAST_TITLE, message: err.message, dismissible: true });
+      ui.addToaster({ title: TITLE, message: err.message, dismissible: true });
       return;
     }
     const items = await record.getLineItems(false);
@@ -391,7 +389,7 @@ ${detail}` : ""}`);
     for (const block of blocks) {
       try {
         const pic = picture(items, block);
-        if (pic && typeof pic.props?.["dg-code"] === "string") {
+        if (typeof codeOf(pic) === "string") {
           claimed.add(pic.guid);
           direct.push({ block, pic });
           continue;
@@ -405,7 +403,7 @@ ${detail}` : ""}`);
         }
         const sourceHash = await hash(text);
         const job = { block, pic, type: parsed.type, body: parsed.body, code: text, hash: sourceHash };
-        if (pic?.props?.["dg-hash"] === sourceHash) direct.push(job);
+        if (hashOf(pic) === sourceHash) direct.push(job);
         else renders.push(job);
       } catch (err) {
         fail(err);
@@ -414,9 +412,9 @@ ${detail}` : ""}`);
     for (const artifact of diagramArtifacts(items)) {
       if (claimed.has(artifact.guid)) continue;
       try {
-        const code = artifact.props["dg-code"];
+        const code = codeOf(artifact);
         const sourceHash = await hash(code);
-        if (artifact.props["dg-hash"] === sourceHash) {
+        if (hashOf(artifact) === sourceHash) {
           unchanged += 1;
           continue;
         }
@@ -430,7 +428,7 @@ ${detail}` : ""}`);
     if (renders.length > 0 && !isLoopbackUrl(base)) {
       const consented = await consentFn(base.origin);
       if (!consented) {
-        ui.addToaster({ title: TOAST_TITLE, message: "Cancelled: consent declined.", dismissible: true });
+        ui.addToaster({ title: TITLE, message: "Cancelled: consent declined.", dismissible: true });
         return;
       }
     }
@@ -492,7 +490,7 @@ ${detail}` : ""}`);
     if (warnings > 0) message += `; ${warnings} warnings`;
     if (failed > 0) message += `
 First error: ${firstError}`;
-    ui.addToaster({ title: TOAST_TITLE, message, dismissible: true });
+    ui.addToaster({ title: TITLE, message, dismissible: true });
   }
   __name(drawPage, "drawPage");
 
@@ -521,7 +519,7 @@ First error: ${firstError}`;
   var STARTER = "mermaid\ngraph LR\n  A --> B";
   function mountPanel(panel, state) {
     const root = panel.getElement();
-    panel.setTitle("Diagrams as Code");
+    panel.setTitle(TITLE);
     const el = /* @__PURE__ */ __name((tag, cls) => {
       const node = document.createElement(tag);
       if (cls) node.className = cls;
@@ -588,6 +586,12 @@ First error: ${firstError}`;
     let loading = false;
     let loadFailed = false;
     const dirty = /* @__PURE__ */ __name(() => record !== null && textarea.value !== loadedText, "dirty");
+    function setEditor(text, stored) {
+      textarea.value = text;
+      loadedText = text;
+      openText = stored;
+    }
+    __name(setEditor, "setEditor");
     let serverError = "";
     let previewError = false;
     const showError = /* @__PURE__ */ __name((message, warn = false) => {
@@ -723,9 +727,7 @@ First error: ${firstError}`;
       }
       if (view !== mine) return;
       if (!live) {
-        textarea.value = "";
-        loadedText = "";
-        openText = null;
+        setEditor("", null);
         showError(failure || "The diagram was deleted on the page.");
         setEditingEnabled(false);
         newBtn.disabled = false;
@@ -733,11 +735,9 @@ First error: ${firstError}`;
         return;
       }
       currentArtifact = live;
-      const text = live.props["dg-code"];
+      const text = codeOf(live);
       clearError();
-      textarea.value = text;
-      loadedText = text;
-      openText = text;
+      setEditor(text, text);
       setEditingEnabled(true);
       updateSwitchState();
       if (autoBox.checked && granted()) await doRender();
@@ -753,9 +753,7 @@ First error: ${firstError}`;
       currentArtifact = null;
       currentIndex = -1;
       select.value = "";
-      textarea.value = STARTER;
-      loadedText = STARTER;
-      openText = null;
+      setEditor(STARTER, null);
       clearError();
       setEditingEnabled(true);
       updateSwitchState();
@@ -769,7 +767,7 @@ First error: ${firstError}`;
       artifacts.forEach((item, i) => {
         const option = el("option");
         option.value = String(i);
-        option.textContent = `#${i + 1} ${typeOf(item.props["dg-code"])}`;
+        option.textContent = `#${i + 1} ${typeOf(codeOf(item))}`;
         select.appendChild(option);
       });
       const hint = typed > 0 ? `Run Draw to convert ${typed} code block(s).` : "";
@@ -791,9 +789,7 @@ First error: ${firstError}`;
         artifacts = [];
         currentArtifact = null;
         select.replaceChildren();
-        textarea.value = "";
-        loadedText = "";
-        openText = null;
+        setEditor("", null);
         clearPreview();
         showError(err.message);
         updateSwitchState();
@@ -889,7 +885,7 @@ First error: ${firstError}`;
         }
         showError(err.message);
         const stored = live && await findLive(live.guid).catch(() => null);
-        if (stored?.props["dg-code"] === text) openText = text;
+        if (codeOf(stored) === text) openText = text;
         return;
       }
       loadedText = text;
@@ -905,7 +901,7 @@ First error: ${firstError}`;
         currentArtifact = artifacts[currentIndex] ?? saved;
         select.value = String(currentIndex);
       }
-      if (size.warn) showError(`Picture is over 512 KiB (${size.bytes} bytes) but was saved.`, true);
+      if (size.warn) showError(pictureWarnMessage(size.bytes), true);
       else clearError();
     }
     __name(writeAndDraw, "writeAndDraw");
@@ -1009,7 +1005,7 @@ First error: ${firstError}`;
         const record = this.ui.getActivePanel()?.getActiveRecord();
         if (!record) {
           this.ui.addToaster({
-            title: "Diagrams as Code",
+            title: TITLE,
             message: "Open a page first.",
             dismissible: true
           });

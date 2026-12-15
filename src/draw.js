@@ -1,9 +1,8 @@
-import { parse, linesFromBlock, hash, sizedArtifact, pictureLimitMessage } from './source.js';
+import { parse, linesFromBlock, hash, sizedArtifact, pictureLimitMessage, TITLE } from './source.js';
 import { render, validateServer, isLoopbackUrl } from './kroki.js';
-import { diagrams, picture, diagramArtifacts, saveDiagram, adopt } from './page.js';
+import { diagrams, picture, diagramArtifacts, saveDiagram, adopt, codeOf, hashOf } from './page.js';
 
 const CONCURRENCY = 3;
-const TOAST_TITLE = 'Diagrams as Code';
 
 // A 502/503/504 or a network failure may pass on its own; a timeout or a 4xx will not.
 const isTransient = (err) => [502, 503, 504].includes(err.status) || err.cause instanceof TypeError;
@@ -13,7 +12,7 @@ export async function drawPage(record, server, ui, consentFn, retryMs = 1000) {
   try {
     base = validateServer(server);
   } catch (err) {
-    ui.addToaster({ title: TOAST_TITLE, message: err.message, dismissible: true });
+    ui.addToaster({ title: TITLE, message: err.message, dismissible: true });
     return;
   }
 
@@ -32,7 +31,7 @@ export async function drawPage(record, server, ui, consentFn, retryMs = 1000) {
   for (const block of blocks) {
     try {
       const pic = picture(items, block);
-      if (pic && typeof pic.props?.['dg-code'] === 'string') {
+      if (typeof codeOf(pic) === 'string') {
         claimed.add(pic.guid);
         direct.push({ block, pic }); // dg-code is the source now: never re-read the block
         continue;
@@ -43,7 +42,7 @@ export async function drawPage(record, server, ui, consentFn, retryMs = 1000) {
       if (!parsed) { unchanged += 1; continue; }
       const sourceHash = await hash(text);
       const job = { block, pic, type: parsed.type, body: parsed.body, code: text, hash: sourceHash };
-      if (pic?.props?.['dg-hash'] === sourceHash) direct.push(job);
+      if (hashOf(pic) === sourceHash) direct.push(job);
       else renders.push(job);
     } catch (err) {
       fail(err);
@@ -53,9 +52,9 @@ export async function drawPage(record, server, ui, consentFn, retryMs = 1000) {
   for (const artifact of diagramArtifacts(items)) {
     if (claimed.has(artifact.guid)) continue;
     try {
-      const code = artifact.props['dg-code'];
+      const code = codeOf(artifact);
       const sourceHash = await hash(code);
-      if (artifact.props['dg-hash'] === sourceHash) { unchanged += 1; continue; }
+      if (hashOf(artifact) === sourceHash) { unchanged += 1; continue; }
       const parsed = parse(code);
       if (!parsed) throw new Error('A diagram has no type line or no body');
       renders.push({ artifact, type: parsed.type, body: parsed.body, code, hash: sourceHash });
@@ -67,7 +66,7 @@ export async function drawPage(record, server, ui, consentFn, retryMs = 1000) {
   if (renders.length > 0 && !isLoopbackUrl(base)) {
     const consented = await consentFn(base.origin);
     if (!consented) {
-      ui.addToaster({ title: TOAST_TITLE, message: 'Cancelled: consent declined.', dismissible: true });
+      ui.addToaster({ title: TITLE, message: 'Cancelled: consent declined.', dismissible: true });
       return;
     }
   }
@@ -132,5 +131,5 @@ export async function drawPage(record, server, ui, consentFn, retryMs = 1000) {
   let message = `Drawn: ${drawn}, converted: ${converted}, unchanged: ${unchanged}, failed: ${failed}`;
   if (warnings > 0) message += `; ${warnings} warnings`;
   if (failed > 0) message += `\nFirst error: ${firstError}`;
-  ui.addToaster({ title: TOAST_TITLE, message, dismissible: true });
+  ui.addToaster({ title: TITLE, message, dismissible: true });
 }
