@@ -1,4 +1,4 @@
-import { attach } from './cdp.mjs';
+import { attach } from '../../test/cdp.mjs';
 const t = await attach(); const sleep = ms => new Promise(r => setTimeout(r, ms)); const ev = x => t.evaluate(x);
 const clickText = async label => { const p = await ev(`(()=>{const e=[...document.querySelectorAll('button,[role=button],div,span,a,li')].filter(e=>e.offsetParent&&e.textContent.trim()===${JSON.stringify(label)}).pop();if(!e)return null;const r=e.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()`); if (!p) throw new Error('not found ' + label); await t.click(...p); await sleep(900); };
 const code = `class Plugin extends AppPlugin { onLoad() { window.__dg = this; this.ui.registerCustomPanelType('dg-probe', p => { p.getElement().innerHTML = '<textarea id="dg-ta" style="width:90%;height:300px"></textarea>'; }); } }`;

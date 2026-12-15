@@ -82,6 +82,9 @@ export function artifactHtml(svg) {
 
 export const MAX_PICTURE_BYTES = 2_097_152;
 
+export const pictureLimitMessage = (bytes) =>
+  `Picture is over the ${MAX_PICTURE_BYTES / 2 ** 20} MiB limit${bytes === undefined ? '' : ` (${bytes} bytes)`}`;
+
 export function svgSizeCheck(html) {
   const bytes = new TextEncoder().encode(html).length;
   return { bytes, warn: bytes > 524_288, overLimit: bytes > MAX_PICTURE_BYTES };

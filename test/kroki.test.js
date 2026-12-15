@@ -163,7 +163,7 @@ function hugeResponse(status, state) {
 test('render stops reading a 200 body over 2 MiB', async () => {
   const state = {};
   globalThis.fetch = async () => hugeResponse(200, state);
-  await assert.rejects(render('https://kroki.io', 'dot', 'x'), { message: 'picture is over the 2 MiB limit' });
+  await assert.rejects(render('https://kroki.io', 'dot', 'x'), { message: 'Picture is over the 2 MiB limit' });
   assert.ok(state.cancelled, 'the rest of the body is not read');
 });
 

@@ -131,6 +131,7 @@ var plugins = (() => {
   }
   __name(artifactHtml, "artifactHtml");
   var MAX_PICTURE_BYTES = 2097152;
+  var pictureLimitMessage = /* @__PURE__ */ __name((bytes) => `Picture is over the ${MAX_PICTURE_BYTES / 2 ** 20} MiB limit${bytes === void 0 ? "" : ` (${bytes} bytes)`}`, "pictureLimitMessage");
   function svgSizeCheck(html) {
     const bytes = new TextEncoder().encode(html).length;
     return { bytes, warn: bytes > 524288, overLimit: bytes > MAX_PICTURE_BYTES };
@@ -178,7 +179,7 @@ var plugins = (() => {
       if (bytes > MAX_PICTURE_BYTES) {
         reader.cancel().catch(() => {
         });
-        const err = new Error("picture is over the 2 MiB limit");
+        const err = new Error(pictureLimitMessage());
         err.overLimit = true;
         throw err;
       }
@@ -426,7 +427,7 @@ ${detail}` : ""}`);
       try {
         const svg = await renderOnce(job);
         const size = sizedArtifact(svg);
-        if (size.overLimit) throw new Error(`picture exceeds the 2 MiB limit (${size.bytes} bytes)`);
+        if (size.overLimit) throw new Error(pictureLimitMessage(size.bytes));
         await savePicture(record, job.block, job.type, size.html, job.hash);
         if (size.warn) warnings += 1;
         drawn += 1;
@@ -846,7 +847,7 @@ First error: ${firstError}`;
       }
       const size = sizedArtifact(svg);
       if (size.overLimit) {
-        showError(`Picture is over the 2 MiB limit (${size.bytes} bytes); the picture was not saved.`);
+        showError(`${pictureLimitMessage(size.bytes)}; the picture was not saved.`);
         return;
       }
       try {

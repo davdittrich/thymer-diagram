@@ -1,4 +1,4 @@
-import { attach } from './cdp.mjs'; import fs from 'node:fs';
+import { attach } from '../../test/cdp.mjs'; import fs from 'node:fs';
 const t = await attach(); const sleep = ms => new Promise(r => setTimeout(r, ms)); const ev = x => t.evaluate(x);
 console.log(await ev(`(async()=>{const h=window.__h;const rec=h.data.getRecord(h.rec);
  const c=document.createElement('canvas');c.width=200;c.height=60;const g=c.getContext('2d');g.fillStyle='#9c9';g.fillRect(0,0,200,60);g.fillStyle='#000';g.font='16px sans-serif';g.fillText('PNG control',10,35);

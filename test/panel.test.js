@@ -329,7 +329,7 @@ test('Save refuses payloads over the 2 MiB cap and keeps the buffer', async () =
   fire(saveBtn, 'click');
   await settle();
   assert.equal(error.hidden, false);
-  assert.match(error.textContent, /2 MiB.*the picture was not saved/);
+  assert.match(error.textContent, /^Picture is over the 2 MiB limit \(\d+ bytes\); the picture was not saved\.$/);
   assert.equal(textarea.value, 'mermaid\nx', 'typed buffer kept');
   assert.equal(record.items.find((i) => i.type === 'artifact'), undefined);
 });

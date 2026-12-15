@@ -1,4 +1,4 @@
-import { attach } from './cdp.mjs';
+import { attach } from '../test/cdp.mjs';
 const t = await attach();
 await t.cdp.Network.enable();
 const net = []; t.cdp.Network.requestWillBeSent(e => { if (!/^(data|blob):/.test(e.request.url)) net.push(e.request.url); });

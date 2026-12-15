@@ -1,4 +1,4 @@
-import { attach } from './cdp.mjs'; import fs from 'node:fs';
+import { attach } from '../../test/cdp.mjs'; import fs from 'node:fs';
 const t = await attach(); const sleep = ms => new Promise(r => setTimeout(r, ms));
 const ev = x => t.evaluate(x);
 // keep handles: the unsaved draft is unloaded when the panel leaves its editor

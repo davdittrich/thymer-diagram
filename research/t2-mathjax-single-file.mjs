@@ -1,4 +1,4 @@
-import { attach } from './cdp.mjs';
+import { attach } from '../test/cdp.mjs';
 const t = await attach();
 await t.cdp.Network.enable();
 const C='https://cdn.jsdelivr.net/npm/';

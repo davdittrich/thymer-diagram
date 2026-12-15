@@ -1,4 +1,4 @@
-import { attach } from './cdp.mjs'; import fs from 'node:fs';
+import { attach } from '../../test/cdp.mjs'; import fs from 'node:fs';
 const src = fs.readFileSync('../harness/sandbox.cjs','utf8');
 const grab = (name) => { const a = src.indexOf(`const ${name}=`); const q = src[a + `const ${name}=`.length]; const s = a + `const ${name}=`.length; let i = s + 1; while (!(src[i] === q && src[i-1] !== '\\')) i++; return (0, eval)(src.slice(s, i + 1)); };
 const RASTER = grab('RASTER'), HOST = grab('HOST'), CSP = grab('CSP');

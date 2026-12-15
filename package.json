@@ -16,6 +16,6 @@
   },
   "devDependencies": {
     "chrome-remote-interface": "^0.33.2",
-    "esbuild": "^0.25.0"
+    "esbuild": "0.25.12"
   }
 }

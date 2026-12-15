@@ -1,4 +1,4 @@
-import { parse, linesFromBlock, firstLineText, hash, svgDataUri, sizedArtifact } from './source.js';
+import { parse, linesFromBlock, firstLineText, hash, svgDataUri, sizedArtifact, pictureLimitMessage } from './source.js';
 import { validateServer, isLoopbackUrl, render } from './kroki.js';
 import { diagrams, writeBlock, createBlock, savePicture } from './page.js';
 import { hasConsent, rememberConsent } from './consent.js';
@@ -389,7 +389,7 @@ export function mountPanel(panel, state) {
 
     const size = sizedArtifact(svg);
     if (size.overLimit) {
-      showError(`Picture is over the 2 MiB limit (${size.bytes} bytes); the picture was not saved.`);
+      showError(`${pictureLimitMessage(size.bytes)}; the picture was not saved.`);
       return;
     }
     try {

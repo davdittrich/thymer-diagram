@@ -1,4 +1,4 @@
-import { attach } from './cdp.mjs'; import { execFileSync, spawnSync } from 'node:child_process';
+import { attach } from '../../test/cdp.mjs'; import { execFileSync, spawnSync } from 'node:child_process';
 const t = await attach(); const sleep = ms => new Promise(r => setTimeout(r, ms)); const ev = x => t.evaluate(x);
 const PASTE = ['mindmap','  root((top))','    alpha','      deep one','      deep two','    beta','','  other','    four spaces','        jump eight'].join('\n');
 await ev(`(async()=>{const h=window.__h;const rec=h.data.getRecord(h.rec);for(let n=0;n<4;n++){for(const i of (await rec.getLineItems(false)).reverse())await i.delete();await new Promise(r=>setTimeout(r,500))}

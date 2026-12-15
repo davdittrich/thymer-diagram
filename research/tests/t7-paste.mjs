@@ -1,4 +1,4 @@
-import { attach } from './cdp.mjs'; import { execFileSync, spawnSync } from 'node:child_process';
+import { attach } from '../../test/cdp.mjs'; import { execFileSync, spawnSync } from 'node:child_process';
 const t = await attach(); const sleep = ms => new Promise(r => setTimeout(r, ms)); const ev = x => t.evaluate(x);
 const PASTE = ['stateDiagram-v2', '    [*] --> Still', '# hash line', '- dash line', '* star line', '> quote line', '1. numbered', '[] box', '**bold** _u_ `c`', 'A -->|x| B', '@someone #tag tomorrow 3pm', 'https://example.com/a?b=1', '', '  two spaces', '\ttab', '        eight', 'x -> y ... -- (c) "q"', 'end'].join('\n');
 await ev(`(async()=>{const p=window.__dg; window.__h={data:p.data,ui:p.ui,ws:p.getWorkspaceGuid()};

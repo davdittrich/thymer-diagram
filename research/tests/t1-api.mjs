@@ -1,4 +1,4 @@
-import { attach } from './cdp.mjs';
+import { attach } from '../../test/cdp.mjs';
 const t = await attach();
 // Awkward source: every character class that Thymer autoformat or Markdown could rewrite.
 const SRC = ['mermaid','stateDiagram-v2','    [*] --> Still','    Still --> [*]','# hash line','- dash line','* star line','> quote line','1. numbered line','[] task line','**bold** _under_ `tick`','A -->|x| B@{ shape: rect }','url https://example.com/a?b=1&c=2','#tag @someone today tomorrow 3pm','x = a*b*c; <br/> & "quotes" \'single\'','\\int_0^1 x^2 \\\\ \\frac{a}{b} $y$','',"  two-space indent",'\ttab indent','a  double  space   ','end'];

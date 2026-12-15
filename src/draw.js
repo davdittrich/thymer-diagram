@@ -1,4 +1,4 @@
-import { parse, linesFromBlock, hash, sizedArtifact } from './source.js';
+import { parse, linesFromBlock, hash, sizedArtifact, pictureLimitMessage } from './source.js';
 import { render, validateServer, isLoopbackUrl } from './kroki.js';
 import { diagrams, picture, savePicture } from './page.js';
 
@@ -69,7 +69,7 @@ export async function drawPage(record, server, ui, consentFn, retryMs = 1000) {
     try {
       const svg = await renderOnce(job);
       const size = sizedArtifact(svg);
-      if (size.overLimit) throw new Error(`picture exceeds the 2 MiB limit (${size.bytes} bytes)`);
+      if (size.overLimit) throw new Error(pictureLimitMessage(size.bytes));
       await savePicture(record, job.block, job.type, size.html, job.hash);
       if (size.warn) warnings += 1;
       drawn += 1;

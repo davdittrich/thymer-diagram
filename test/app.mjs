@@ -12,7 +12,7 @@
 //     harness never masquerades as a broken plugin.
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { attach } from '../research/tests/cdp.mjs';
+import { attach } from './cdp.mjs';
 
 const t = await attach();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

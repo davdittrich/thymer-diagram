@@ -246,6 +246,7 @@ test('drawPage() warns above 512 KiB but still saves, and refuses above 2 MiB', 
   const [toast] = ui.toasts;
   assert.match(toast.message, /Drawn: 2, unchanged: 0, failed: 1/);
   assert.match(toast.message, /; 1 warnings/);
+  assert.match(toast.message, /First error: Picture is over the 2 MiB limit \(\d+ bytes\)$/);
   const arts = record.items.filter((i) => i.type === 'artifact');
   assert.equal(arts.length, 2, 'refused block saved nothing');
 });

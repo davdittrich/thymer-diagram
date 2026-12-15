@@ -433,7 +433,7 @@ dependencies.
     src/plugin.js --bundle --format=iife --global-name=plugins --keep-names
     --loader:.css=text');if(!b.equals(readFileSync('dist/plugin.js')))
     process.exit(1)"`
-  Development packages: `esbuild` (`^0.25.0`) and `chrome-remote-interface`
+  Development packages: `esbuild` (`0.25.12`, exact, so `check:dist` compares the same build) and `chrome-remote-interface`
   (`^0.33.2`).
 
 #### 2. `plugin.json` (Create)
@@ -692,7 +692,7 @@ dependencies.
 #### 12. `test/app.mjs` (Create)
 
 * **Changes:** attaches to the desktop app over port 9222 using `attach()` from
-  `research/tests/cdp.mjs` and DOM selectors from
+  `test/cdp.mjs` and DOM selectors from
   `research/tests/t10-write-and-panel.mjs` (preview-draft UI flow, never
   calling `window.refreshPlugin`, handling `window.confirm` via CDP
   `Page.handleJavaScriptDialog` or pre-seeded `localStorage`). Creates its own

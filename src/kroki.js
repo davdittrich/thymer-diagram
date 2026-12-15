@@ -1,4 +1,4 @@
-import { MAX_PICTURE_BYTES } from './source.js';
+import { MAX_PICTURE_BYTES, pictureLimitMessage } from './source.js';
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 
@@ -37,7 +37,7 @@ async function readText(res) {
     bytes += value.byteLength;
     if (bytes > MAX_PICTURE_BYTES) {
       reader.cancel().catch(() => {});
-      const err = new Error('picture is over the 2 MiB limit');
+      const err = new Error(pictureLimitMessage());
       err.overLimit = true;
       throw err;
     }
