@@ -13,7 +13,11 @@ export function makeRecord(items = []) {
     failUpdate: false,
     calls,
     items,
-    async getLineItems() { return [...items]; },
+    async getLineItems(expandReferences) {
+      // The plugin must never read transcluded lines.
+      if (expandReferences !== false) throw new Error('getLineItems needs false');
+      return [...items];
+    },
     async createLineItem(parentItem, afterItem, type, segments, props) {
       if (calls.creates === undefined) calls.creates = [];
       calls.creates.push({ parent: parentItem?.guid ?? null, after: afterItem?.guid ?? null, type, segments });
@@ -29,7 +33,6 @@ export function makeRecord(items = []) {
       const item = await record.createLineItem(parentItem, afterItem, 'artifact', null, null);
       if (item) {
         item.artifact = content;
-        item.updateArtifact = async (c) => { calls.updates.push({ guid: item.guid, ...c }); return !record.failUpdate; };
       }
       return item;
     },

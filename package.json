@@ -4,6 +4,9 @@
   "type": "module",
   "private": true,
   "license": "MIT",
+  "engines": {
+    "node": "^22.15.0 || >=23.5.0"
+  },
   "scripts": {
     "build": "esbuild src/plugin.js --bundle --format=iife --global-name=plugins --keep-names --loader:.css=text --outfile=dist/plugin.js",
     "test": "node --test test/*.test.js",

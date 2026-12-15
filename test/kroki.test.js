@@ -117,6 +117,86 @@ test('render gives up with "cannot reach server" after the 30s timeout', async (
   await assertion;
 });
 
+test('a stalled response body rejects as "cannot reach server" after 30s', { timeout: 2000 }, async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  globalThis.fetch = async (url, options) => ({
+    status: 200,
+    headers: { get: () => 'image/svg+xml' },
+    text: () => new Promise((resolve, reject) => {
+      const abort = () => {
+        const err = new Error('This operation was aborted');
+        err.name = 'AbortError';
+        reject(err);
+      };
+      if (options.signal.aborted) abort();
+      else options.signal.addEventListener('abort', abort);
+    }),
+  });
+  const pending = render('https://kroki.io', 'mermaid', 'x');
+  const assertion = assert.rejects(pending, (err) => {
+    assert.match(err.message, /cannot reach server/);
+    assert.notEqual(err.name, 'AbortError');
+    return true;
+  });
+  await new Promise((resolve) => setImmediate(resolve)); // let the body read start
+  t.mock.timers.tick(30_000);
+  await new Promise((resolve) => setImmediate(resolve));
+  await assertion;
+});
+
+// A real Response over 10 MiB of 1 MiB chunks; state.cancelled records an early stop.
+function hugeResponse(status, state) {
+  let pulls = 0;
+  const body = new ReadableStream({
+    pull(controller) {
+      pulls += 1;
+      if (pulls > 10) controller.close();
+      else controller.enqueue(new Uint8Array(1_048_576).fill(97));
+    },
+    cancel() { state.cancelled = true; },
+  });
+  return new Response(body, { status, headers: { 'content-type': 'image/svg+xml' } });
+}
+
+test('render stops reading a 200 body over 2 MiB', async () => {
+  const state = {};
+  globalThis.fetch = async () => hugeResponse(200, state);
+  await assert.rejects(render('https://kroki.io', 'dot', 'x'), { message: 'picture is over the 2 MiB limit' });
+  assert.ok(state.cancelled, 'the rest of the body is not read');
+});
+
+test('an oversize error body keeps the status error', async () => {
+  globalThis.fetch = async () => hugeResponse(500, {});
+  await assert.rejects(render('https://kroki.io', 'dot', 'x'), { message: 'Kroki server returned 500', status: 500 });
+});
+
+test('render decodes a character split across body chunks', async () => {
+  const bytes = new TextEncoder().encode('<svg>é</svg>');
+  const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue(bytes.slice(0, 6));
+      controller.enqueue(bytes.slice(6));
+      controller.close();
+    },
+  });
+  globalThis.fetch = async () => new Response(body, { headers: { 'content-type': 'image/svg+xml' } });
+  assert.equal(await render('https://kroki.io', 'dot', 'x'), '<svg>é</svg>');
+});
+
+test('a caller abort during an error body stays an AbortError', async () => {
+  const controller = new AbortController();
+  globalThis.fetch = async (url, options) => ({
+    status: 400,
+    text: () => new Promise((resolve, reject) => {
+      options.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+    }),
+  });
+  const pending = render('https://kroki.io', 'mermaid', 'x', controller.signal);
+  await new Promise((resolve) => setImmediate(resolve)); // let the body read start
+  controller.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+});
+
 test('network failures become "cannot reach server" with the cause attached', async () => {
   globalThis.fetch = async () => { throw new TypeError('fetch failed'); };
   await assert.rejects(render('https://kroki.io', 'mermaid', 'x'), (err) => {

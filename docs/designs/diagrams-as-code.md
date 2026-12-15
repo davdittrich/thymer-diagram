@@ -32,7 +32,7 @@ that text outside your end-to-end encrypted workspace.
 * Let you create and edit a diagram by typing in a side panel with live
   preview.
 * Save all non-tab characters typed in the panel, converting each tab to two
-  spaces.
+  spaces and emptying whitespace-only lines.
 * Keep every non-indentation character of pasted source and its nesting
   structure; original indent widths become two spaces per level.
 * Change or delete your lines only in the block you opened, and only on
@@ -128,7 +128,7 @@ flowchart LR
 | Source | A code block. Line 1 is the Kroki type, then the diagram text |
 | Picture | An artifact line (`title: type`) with the SVG, directly after the block |
 | Link | Property `dg-src` on the artifact line holds the block ID |
-| Freshness | Property `dg-hash` holds the SHA-256 of the normalized source (lowercased type + `\n` + body, `\n` line endings, tabs as two spaces) |
+| Freshness | Property `dg-hash` holds the SHA-256 of the normalized source (block text rebuilt from the tree: two spaces per nesting level, `\n` line endings, tabs as two spaces, whitespace-only lines emptied) |
 | Server | `custom.krokiUrl` in the plugin configuration |
 
 The types are:
@@ -182,9 +182,10 @@ non-`'text'` child items to `'text'`.
 Thymer removes a leading tab, so the writer converts each tab to two spaces
 (normalizing mid-line tabs as well for consistency).
 For nested or non-`text` blocks, the writer creates the new `'text'` lines
-after existing descendants first, then deletes old descendants deepest-first
-(rolling back newly created lines if `createLineItem` or `delete` fails
-mid-write), because Thymer rejects deleting a parent that still has children.
+after existing descendants first, then deletes old descendants deepest-first,
+because Thymer rejects deleting a parent that still has children.
+A failure before the first delete restores changed lines and removes new ones.
+After the first delete the new lines stay, so no content is lost.
 
 ### Kroki client
 
@@ -277,10 +278,12 @@ For an existing block, Save checks open-time hash against live block hash
 before rewriting (if the opened block was deleted externally, it offers
 **Create new** or **Cancel**; on hash conflict, Save aborts and shows an inline
 banner offering **Reload** or **Overwrite**).
+
 If saving the block fails mid-Save, the panel keeps its in-memory text buffer,
-shows an error banner, and bypasses the conflict check for that retry.
-If rendering or saving the picture fails, the existing picture and old
-`dg-hash` stay untouched so the draw command sees it as outdated.
+and shows an error banner. The retry checks for a conflict again.
+If rendering fails, the existing picture and old `dg-hash` stay untouched.
+If saving the picture fails, the artifact never carries a current `dg-hash`, so
+the draw command sees it as outdated.
 
 ## Alternatives Considered
 
@@ -468,7 +471,8 @@ dependencies.
 * **Changes:** pure functions with no DOM dependency.
   * `TYPES`: the 32 Kroki type names from
     [t11-kroki-types.txt](../../research/tests/t11-kroki-types.txt).
-  * `normalize(text)`: converts `\r\n` to `\n` and each tab to two spaces.
+  * `normalize(text)`: converts `\r\n` to `\n` and each tab to two spaces,
+    and empties whitespace-only lines.
   * `firstLineText(block)`: reads `block.children?.[0]` using the same segment
     rules as `linesFromBlock` (returning `""` on non-`text` items or
     unsupported segments) and returns `trim().toLowerCase()` so
@@ -626,7 +630,7 @@ dependencies.
   missing, an inline prompt offers **Create new** / **Cancel**.
   Otherwise it loads `await block.getTreeContext()` and compares open-time
   `hash(text)` against live block hash (treating live segment errors as a
-  conflict; bypassed on retry after a mid-Save `writeBlock` error), offering
+  conflict, also on a retry after a failed write), offering
   inline **Reload** / **Overwrite** on conflict.
   On **New diagram**, **Save** creates the block via `createBlock(record,
   text)`, refreshes the diagram list, and immediately binds the panel to the

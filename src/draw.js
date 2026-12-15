@@ -1,4 +1,4 @@
-import { parse, linesFromBlock, hash, artifactHtml, svgSizeCheck } from './source.js';
+import { parse, linesFromBlock, hash, sizedArtifact } from './source.js';
 import { render, validateServer, isLoopbackUrl } from './kroki.js';
 import { diagrams, picture, savePicture } from './page.js';
 
@@ -39,7 +39,7 @@ export async function drawPage(record, server, ui, consentFn) {
   }
 
   if (jobs.length > 0 && !isLoopbackUrl(base)) {
-    const consented = await consentFn?.(base.origin);
+    const consented = await consentFn(base.origin);
     if (!consented) {
       ui.addToaster({ title: TOAST_TITLE, message: 'Cancelled: consent declined.', dismissible: true });
       return;
@@ -53,11 +53,10 @@ export async function drawPage(record, server, ui, consentFn) {
   const runJob = async (job) => {
     try {
       const svg = await render(server, job.type, job.body);
-      const html = artifactHtml(svg);
-      const size = svgSizeCheck(html);
+      const size = sizedArtifact(svg);
       if (size.overLimit) throw new Error(`picture exceeds the 2 MiB limit (${size.bytes} bytes)`);
       if (size.warn) warnings += 1;
-      await savePicture(record, job.block, job.type, html, job.hash);
+      await savePicture(record, job.block, job.type, size.html, job.hash);
       drawn += 1;
     } catch (err) {
       failed += 1;

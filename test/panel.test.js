@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { mountPanel } from '../src/panel.js';
 import { svgDataUri, hash } from '../src/source.js';
-import { makeRecord, makeBlock, makeUi, makeEvents } from './fake-thymer.js';
+import { makeRecord, makeItem, makeBlock, makeUi, makeEvents } from './fake-thymer.js';
 
 // --- Minimal DOM fake -------------------------------------------------------
 
@@ -21,6 +21,7 @@ function makeEl(tag) {
     isConnected: true,
     _listeners: {},
     appendChild(child) { node.children.push(child); return child; },
+    prepend(child) { node.children.unshift(child); },
     replaceChildren(...children) { node.children = children; },
     addEventListener(type, fn) { (node._listeners[type] ??= []).push(fn); },
   };
@@ -147,7 +148,7 @@ test('every hideable element with a display rule also hides on [hidden]', () => 
 
 test('mounts with a title and lists diagram blocks, auto-selecting the first', async () => {
   const record = makeRecord();
-  const b1 = makeBlock(record, ['mermaid', 'graph TD']);
+  makeBlock(record, ['mermaid', 'graph TD']);
   makeBlock(record, ['dot', 'digraph{a->b}'], { guid: 'b2' });
   const { panel } = setup({ record });
   await settle();
@@ -157,7 +158,6 @@ test('mounts with a title and lists diagram blocks, auto-selecting the first', a
   assert.equal(status.textContent, 'https://kroki.io');
   assert.deepEqual(select.children.map((o) => o.textContent), ['#1 mermaid', '#2 dot']);
   assert.equal(select.value, '0');
-  assert.ok(b1.guid);
   assert.equal(textarea.value, 'mermaid\ngraph TD');
 
   // Switching blocks loads that block's source.
@@ -305,7 +305,7 @@ test('clearing the editor clears the preview without calling Kroki', async () =>
 
 test('Save without consent writes the block but skips the artifact', async () => {
   const record = makeRecord();
-  const block = makeBlock(record, ['mermaid', 'graph TD']);
+  makeBlock(record, ['mermaid', 'graph TD']);
   setup({ record }); // no consent
   await settle();
 
@@ -315,7 +315,6 @@ test('Save without consent writes the block but skips the artifact', async () =>
   assert.equal(fetches.length, 0, 'no Kroki request without consent');
   assert.ok(record.calls.setSegments.some((c) => c.segs[0]?.text === 'graph TD'));
   assert.equal(record.items.find((i) => i.type === 'artifact'), undefined);
-  assert.ok(block.guid);
 });
 
 test('Save refuses payloads over the 2 MiB cap and keeps the buffer', async () => {
@@ -336,7 +335,7 @@ test('Save refuses payloads over the 2 MiB cap and keeps the buffer', async () =
 
 test('Save reports a render failure and keeps the old picture', async () => {
   const record = makeRecord();
-  const block = makeBlock(record, ['mermaid', 'graph TD']);
+  makeBlock(record, ['mermaid', 'graph TD']);
   setup({ record, consent: true });
   await settle();
   globalThis.fetch = async () => ({ status: 500, text: async () => 'boom' });
@@ -349,7 +348,6 @@ test('Save reports a render failure and keeps the old picture', async () => {
   assert.match(error.textContent, /500/);
   assert.equal(textarea.value, 'mermaid\nchanged', 'typed buffer kept');
   assert.equal(record.items.find((i) => i.type === 'artifact'), undefined);
-  assert.ok(block.guid);
 });
 
 test('a page with no diagrams loads the starter source for a new diagram', async () => {
@@ -515,8 +513,7 @@ test('Save on a block deleted from the page offers Create new or Cancel', async 
   await settle();
 
   const items = record.items.findIndex((i) => i.guid === block.guid);
-  record.items.splice(items, 1 + 1); // drop the block and its type line
-  record.items.splice(items, 1);
+  record.items.splice(items, 3); // drop the block and its two lines
 
   const { saveBtn, promptBar } = grab();
   fire(saveBtn, 'click');
@@ -557,4 +554,549 @@ test('closing the panel aborts an in-flight preview and unsubscribes', async () 
   events.emit('panel.closed', { panel });
   assert.equal(sawAbort, true, 'in-flight request aborted on close');
   assert.equal(events.offs.length, 2, 'both handlers unsubscribed');
+});
+function findByTag(root, tag) {
+  if (root.tagName === tag) return root;
+  for (const child of root.children) {
+    const hit = findByTag(child, tag);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+const autoBox = () => findByTag(dom, 'input');
+// The block's source lines as they are on the page.
+const pageLines = (record) => record.items.filter((i) => i.type === 'text').map((i) => i.segments[0].text);
+const artifacts = (record) => record.items.filter((i) => i.type === 'artifact');
+
+test('Auto-preview is a checkbox inside its label and stays usable on a page with no diagrams', async () => {
+  setup({ record: makeRecord(), consent: true });
+  await settle();
+  assert.equal(autoBox().type, 'checkbox');
+  assert.ok(findByTag(dom, 'label').children.includes(autoBox()));
+  assert.equal(autoBox().disabled, false);
+});
+
+test('Save writes to the page the panel was mounted for', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'mine']);
+  const other = makeRecord();
+  const { state } = setup({ record, consent: true });
+  await settle();
+  state.activeRecord = other; // the Edit command ran on another page
+
+  const { textarea, saveBtn } = grab();
+  textarea.value = 'mermaid\nedited';
+  fire(saveBtn, 'click');
+  await settle();
+  assert.deepEqual(pageLines(record), ['mermaid', 'edited']);
+  assert.equal(artifacts(record).length, 1);
+  assert.equal(other.items.length, 0);
+});
+
+test('a later config change does not redirect diagram text past consent', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'x']);
+  const { state } = setup({ krokiUrl: 'http://localhost:8000', record });
+  await settle();
+  state.krokiUrl = 'https://elsewhere.example';
+
+  const { textarea, previewBtn, saveBtn } = grab();
+  textarea.value = 'mermaid\npreviewed';
+  fire(previewBtn, 'click');
+  await settle();
+  textarea.value = 'mermaid\nsaved';
+  fire(saveBtn, 'click');
+  await settle();
+  assert.deepEqual(fetches, Array(3).fill('http://localhost:8000/mermaid/svg'));
+});
+
+test('a double click on Save creates one block', async () => {
+  const record = makeRecord();
+  // The app writes slowly: the second click lands before the first block exists.
+  const createLineItem = record.createLineItem;
+  record.createLineItem = async (...args) => { await sleep(5); return createLineItem(...args); };
+  setup({ record, consent: true });
+  await settle();
+
+  const { saveBtn } = grab();
+  fire(saveBtn, 'click');
+  fire(saveBtn, 'click');
+  await settle();
+  await settle();
+  assert.equal(record.items.filter((i) => i.type === 'block').length, 1);
+  assert.equal(artifacts(record).length, 1);
+});
+
+test('Save, New, select and Switch are disabled while a Save runs', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'x']);
+  const other = makeRecord();
+  const { ui, panel } = setup({ record, consent: true });
+  ui.getPanels = () => [panel, { getActiveRecord: () => other }];
+  await settle();
+  autoBox().checked = false;
+
+  const { saveBtn, newBtn, select, switchBtn, textarea } = grab();
+  const locks = () => [saveBtn, newBtn, select, switchBtn].map((c) => c.disabled);
+  fire(saveBtn, 'click');
+  assert.deepEqual(locks(), [true, true, true, true]);
+  fire(textarea, 'input'); // typing must not unlock Switch
+  assert.equal(switchBtn.disabled, true);
+  await settle();
+  assert.deepEqual(locks(), [false, false, false, false]);
+});
+
+for (const [kind, lines] of [['an existing', ['mermaid', 'graph TD']], ['a new', null]]) {
+  test(`Save of ${kind} block writes one snapshot of the text while typing goes on`, async () => {
+    const record = makeRecord();
+    if (lines) makeBlock(record, lines);
+    setup({ record, consent: true });
+    await settle();
+    autoBox().checked = false;
+
+    const { textarea, saveBtn } = grab();
+    textarea.value = 'mermaid\nsaved';
+    fire(saveBtn, 'click');
+    textarea.value = 'mermaid\ntyped later';
+    fire(textarea, 'input');
+    await settle();
+    assert.deepEqual(pageLines(record), ['mermaid', 'saved']);
+    assert.equal(artifacts(record)[0].props['dg-hash'], await hash('mermaid\nsaved'));
+  });
+}
+
+test('typing during Save does not cancel the picture save', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'x']);
+  setup({ record, consent: true });
+  await settle();
+  autoBox().checked = false;
+  let release;
+  globalThis.fetch = (url, { signal }) => new Promise((resolve, reject) => {
+    release = () => resolve(svgResponse());
+    signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+  });
+
+  const { textarea, saveBtn } = grab();
+  textarea.value = 'mermaid\nchanged';
+  fire(saveBtn, 'click');
+  await settle();
+  fire(textarea, 'input');
+  release();
+  await settle();
+  assert.equal(artifacts(record).length, 1);
+});
+
+test('Save without consent leaves the panel clean', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'first']);
+  makeBlock(record, ['dot', 'second'], { guid: 'b2' });
+  setup({ record });
+  await settle();
+
+  const { textarea, saveBtn, select, promptBar } = grab();
+  textarea.value = 'mermaid\nedited';
+  fire(saveBtn, 'click');
+  await settle();
+  select.value = '1';
+  fire(select, 'change');
+  await settle();
+  assert.equal(promptBar.hidden, true);
+  assert.equal(textarea.value, 'dot\nsecond');
+});
+
+test('a successful write without consent re-arms the conflict check', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'x']);
+  setup({ record });
+  await settle();
+
+  const { saveBtn, promptBar } = grab();
+  record.failSetSegments = true;
+  fire(saveBtn, 'click');
+  await settle();
+  record.failSetSegments = false;
+  fire(saveBtn, 'click');
+  await settle();
+  externalEdit(record);
+  fire(saveBtn, 'click');
+  await settle();
+  assert.equal(promptBar.hidden, false);
+});
+
+test('New diagram deselects the old entry and updates Switch', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'x']);
+  const other = makeRecord();
+  const { ui, panel } = setup({ record, consent: true });
+  ui.getPanels = () => [panel, { getActiveRecord: () => other }];
+  await settle();
+  autoBox().checked = false;
+
+  const { select, newBtn, switchBtn, textarea } = grab();
+  textarea.value = 'mermaid\nunsaved';
+  fire(textarea, 'input');
+  fire(newBtn, 'click');
+  fire(promptButton('Discard'), 'click');
+  assert.equal(select.value, '');
+  assert.equal(switchBtn.disabled, false);
+
+  textarea.value = 'mermaid\nnew edits';
+  select.value = '0';
+  fire(select, 'change');
+  fire(promptButton('Stay'), 'click');
+  assert.notEqual(select.value, '0', 'Stay keeps the entry selectable');
+});
+
+test('Save of a new diagram keeps the preview cache and selects the new entry', async () => {
+  const record = makeRecord();
+  setup({ record, consent: true });
+  await settle();
+
+  const { previewBtn, saveBtn, select, previewBox } = grab();
+  fire(previewBtn, 'click');
+  await settle();
+  fire(saveBtn, 'click');
+  await settle();
+  assert.equal(fetches.length, 1);
+  assert.equal(previewBox.children.length, 1);
+  assert.equal(select.children.length, 1);
+  assert.equal(select.value, '0');
+  assert.equal(select.disabled, false);
+  assert.equal(artifacts(record).length, 1);
+});
+
+test('Preview and a declined Save ask for consent again', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'x']);
+  setup({ record });
+  await settle();
+
+  const { consentBanner, decline, previewBtn, saveBtn } = grab();
+  fire(decline, 'click');
+  fire(previewBtn, 'click');
+  assert.equal(consentBanner.hidden, false, 'Preview asks again');
+  fire(decline, 'click');
+  fire(saveBtn, 'click');
+  await settle();
+  assert.equal(consentBanner.hidden, false, 'Save asks again');
+  assert.equal(fetches.length, 0);
+});
+
+test('an invalid Kroki URL never brings the consent banner back', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'x']);
+  setup({ krokiUrl: 'http://kroki.io', record });
+  await settle();
+
+  const { consentBanner, decline, previewBtn } = grab();
+  fire(decline, 'click');
+  fire(previewBtn, 'click');
+  assert.equal(consentBanner.hidden, true);
+});
+
+test('a conflict prompt closes on Save, block switch and New diagram', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'x']);
+  makeBlock(record, ['dot', 'second'], { guid: 'b2' });
+  setup({ record, consent: true });
+  await settle();
+  const { saveBtn, select, newBtn, promptBar } = grab();
+  const line = record.items.find((i) => i.guid === 'blk1-l1');
+  const conflict = async (text) => {
+    line.segments = [{ type: 'text', text }];
+    fire(saveBtn, 'click');
+    await settle();
+    assert.equal(promptBar.hidden, false);
+  };
+
+  await conflict('one');
+  line.segments = [{ type: 'text', text: 'x' }];
+  fire(saveBtn, 'click');
+  await settle();
+  assert.equal(promptBar.hidden, true, 'Save');
+
+  await conflict('two');
+  select.value = '1';
+  fire(select, 'change');
+  assert.equal(promptBar.hidden, true, 'block switch');
+
+  await settle();
+  select.value = '0';
+  fire(select, 'change');
+  await settle();
+  await conflict('three');
+  fire(newBtn, 'click');
+  assert.equal(promptBar.hidden, true, 'New diagram');
+});
+
+test('the over-512-KiB warning stays after the picture is saved', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'x']);
+  globalThis.fetch = async () => svgResponse('<svg>' + 'a'.repeat(600_000) + '</svg>');
+  setup({ record, consent: true });
+  await settle();
+  fire(grab().saveBtn, 'click');
+  await settle();
+  const { error } = grab();
+  assert.equal(error.hidden, false);
+  assert.match(error.textContent, /512 KiB/);
+});
+
+test('Save, New and select stay disabled while Switch loads the other page', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'page one']);
+  const other = makeRecord();
+  other.guid = 'rec2';
+  makeBlock(other, ['d2', 'page two']);
+  const { ui, panel } = setup({ record, consent: true });
+  ui.getPanels = () => [panel, { getActiveRecord: () => other }];
+  await settle();
+  const { switchBtn, saveBtn, newBtn, select } = grab();
+  fire(switchBtn, 'click');
+  assert.deepEqual([saveBtn.disabled, newBtn.disabled, select.disabled], [true, true, true]);
+  await settle();
+  assert.deepEqual([saveBtn.disabled, newBtn.disabled, select.disabled], [false, false, false]);
+});
+
+test('an invalid Kroki URL shows no consent banner at mount', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'x']);
+  setup({ krokiUrl: 'http://kroki.io', record });
+  await settle();
+  assert.equal(grab().consentBanner.hidden, true);
+});
+
+test('a second Save of source with a whitespace-only line raises no conflict', async () => {
+  const record = makeRecord();
+  setup({ record, consent: true });
+  await settle();
+  const { textarea, saveBtn, promptBar } = grab();
+  textarea.value = 'mermaid\ngraph LR\n  \n  A --> B';
+  fire(textarea, 'input');
+  fire(saveBtn, 'click');
+  await settle();
+  fire(saveBtn, 'click');
+  await settle();
+  assert.equal(promptBar.hidden, true);
+});
+
+test('a slow Save does not overwrite the picture of newer block text', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'x']);
+  let release;
+  globalThis.fetch = async () => {
+    await new Promise((r) => { release = r; });
+    return svgResponse('<svg>old</svg>');
+  };
+  setup({ record, consent: true });
+  await settle();
+  // Mount's auto-preview stays pending; release now belongs to Save's own render.
+  fire(grab().saveBtn, 'click');
+  await settle();
+  record.items.find((i) => i.guid === 'blk1-l1').segments = [{ type: 'text', text: 'newer' }];
+  release();
+  await settle();
+  assert.equal(record.items.filter((i) => i.type === 'artifact').length, 0);
+});
+
+test('a preview that succeeds later keeps the Save error', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'x']);
+  setup({ record, consent: true });
+  await settle();
+  const { textarea, saveBtn, previewBtn } = grab();
+  globalThis.fetch = async () => ({ status: 429, headers: { get: () => '' }, text: async () => 'slow down' });
+  textarea.value = 'mermaid\ny';
+  fire(saveBtn, 'click');
+  await settle();
+  globalThis.fetch = async () => svgResponse();
+  fire(previewBtn, 'click');
+  await settle();
+  const { error } = grab();
+  assert.equal(error.hidden, false);
+  assert.match(error.textContent, /429/);
+});
+
+test('Switch is enabled again after picking an unsupported block', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'x']);
+  makeBlock(record, ['dot', 'second'], { guid: 'b2' });
+  record.items.find((i) => i.guid === 'b2-l1').segments = [{ type: 'mention', text: 'm' }];
+  const other = makeRecord();
+  other.guid = 'rec2';
+  const { ui, panel } = setup({ record, consent: true });
+  ui.getPanels = () => [panel, { getActiveRecord: () => other }];
+  await settle();
+  const { textarea, select, switchBtn } = grab();
+  textarea.value = 'mermaid\ndirty';
+  fire(textarea, 'input');
+  select.value = '1';
+  fire(select, 'change');
+  fire(promptButton('Discard'), 'click');
+  await settle();
+  assert.equal(switchBtn.disabled, false);
+});
+
+test('an edit while Preview hashes sends no request for the old text', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'x']);
+  setup({ record, consent: true });
+  await settle();
+  autoBox().checked = false;
+
+  const { textarea, previewBtn } = grab();
+  textarea.value = 'mermaid\nold';
+  fire(previewBtn, 'click');
+  textarea.value = 'mermaid\nnewer';
+  fire(textarea, 'input');
+  await settle();
+  assert.equal(fetches.length, 1);
+});
+
+test('a panel gone while the block loads sends no diagram text', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'x']);
+  const { events, panel } = setup({ record, consent: true });
+  dom.isConnected = false;
+  events.emit('panel.closed', { panel });
+  await settle();
+  assert.equal(fetches.length, 0);
+});
+
+test('a retry after a failed write still asks about an external edit', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'x']);
+  setup({ record, consent: true });
+  await settle();
+
+  const { saveBtn, textarea, promptBar } = grab();
+  textarea.value = 'mermaid\nmine';
+  record.failSetSegments = true;
+  fire(saveBtn, 'click');
+  await settle();
+  record.failSetSegments = false;
+  externalEdit(record);
+  fire(saveBtn, 'click');
+  await settle();
+  assert.equal(promptBar.hidden, false);
+  assert.equal(pageLines(record)[1], 'edited elsewhere');
+});
+
+test('Overwrite of unparsable text leaves no bypass for the next Save', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'x']);
+  setup({ record, consent: true });
+  await settle();
+  externalEdit(record);
+
+  const { saveBtn, textarea, promptBar } = grab();
+  textarea.value = 'mermaid\nmine';
+  fire(saveBtn, 'click');
+  await settle();
+  textarea.value = '';
+  fire(promptButton('Overwrite'), 'click');
+  await settle();
+  textarea.value = 'mermaid\nmine';
+  fire(saveBtn, 'click');
+  await settle();
+  assert.equal(promptBar.hidden, false);
+  assert.equal(pageLines(record)[1], 'edited elsewhere');
+});
+
+const controlLocks = () => {
+  const { textarea, newBtn, previewBtn, saveBtn, select, switchBtn } = grab();
+  return [textarea, newBtn, previewBtn, saveBtn, select, switchBtn].map((c) => c.disabled);
+};
+
+test('controls stay locked while the first load runs, but not while it renders', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'x']);
+  globalThis.fetch = () => new Promise(() => {}); // the first render never ends
+  const { ui, panel } = setup({ record, consent: true });
+  ui.getPanels = () => [panel, { getActiveRecord: () => makeRecord() }];
+  assert.deepEqual(controlLocks(), Array(6).fill(true));
+  await settle();
+  assert.deepEqual(controlLocks(), Array(6).fill(false));
+});
+
+test('Switch locks the controls and drops a prompt about the old page', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'x']);
+  const other = makeRecord();
+  other.guid = 'rec2';
+  const { ui, panel } = setup({ record, consent: true });
+  ui.getPanels = () => [panel, { getActiveRecord: () => other }];
+  await settle();
+  externalEdit(record);
+  const { saveBtn, switchBtn, promptBar } = grab();
+  fire(saveBtn, 'click');
+  await settle();
+  assert.equal(promptBar.hidden, false);
+
+  fire(switchBtn, 'click');
+  assert.equal(promptBar.hidden, true);
+  assert.deepEqual(controlLocks(), Array(6).fill(true));
+});
+
+test('turning Auto-preview on renders a new diagram', async () => {
+  setup({ record: makeRecord(), consent: true });
+  await settle();
+  autoBox().checked = false;
+  fire(autoBox(), 'change');
+  autoBox().checked = true;
+  fire(autoBox(), 'change');
+  await settle();
+  assert.equal(fetches.length, 1);
+});
+
+test('a Save that changes the type relabels the selected entry', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'x']);
+  makeBlock(record, ['mermaid', 'y'], { guid: 'b2' });
+  setup({ record, consent: true });
+  await settle();
+
+  const { select, textarea, saveBtn } = grab();
+  select.value = '1';
+  fire(select, 'change');
+  await settle();
+  textarea.value = 'DOT \ndigraph{a->b}';
+  fire(saveBtn, 'click');
+  await settle();
+  assert.deepEqual(select.children.map((o) => o.textContent), ['#1 mermaid', '#2 dot']);
+});
+
+test('a cached preview clears an earlier preview error', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'x']);
+  setup({ record, consent: true });
+  await settle();
+  const { textarea, previewBtn } = grab();
+  globalThis.fetch = async () => ({ status: 400, headers: { get: () => '' }, text: async () => 'bad' });
+  textarea.value = 'mermaid\nbroken';
+  fire(previewBtn, 'click');
+  await settle();
+  textarea.value = 'mermaid\nx';
+  fire(previewBtn, 'click');
+  await settle();
+  assert.equal(grab().error.hidden, true);
+});
+
+test('reselecting a block shows the lines it has now', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'x']);
+  makeBlock(record, ['dot', 'second'], { guid: 'b2' });
+  setup({ record, consent: true });
+  await settle();
+  const { select, textarea } = grab();
+  record.items.push(makeItem('late', 'text', { segments: [{ type: 'text', text: 'added' }], parent_guid: 'blk1', record }));
+  select.value = '1';
+  fire(select, 'change');
+  await settle();
+  select.value = '0';
+  fire(select, 'change');
+  await settle();
+  assert.equal(textarea.value, 'mermaid\nx\nadded');
 });

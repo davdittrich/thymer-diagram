@@ -103,7 +103,9 @@ test('declined consent is not stored and prompts again next time', async () => {
 
   const confirms = [];
   globalThis.window = { confirm: (msg) => { confirms.push(msg); return confirms.length > 1; } };
-  globalThis.fetch = async () => { assert.fail('must not fetch while declined'); };
+  // Count instead of assert.fail: the client catches anything fetch throws.
+  let fetched = 0;
+  globalThis.fetch = async () => { fetched += 1; throw new Error('fetched while declined'); };
 
   const plugin = new Plugin();
   plugin.ui = ui;
@@ -111,6 +113,7 @@ test('declined consent is not stored and prompts again next time', async () => {
   plugin.onLoad();
 
   await commands[0].onSelected();
+  assert.equal(fetched, 0, 'no fetch while declined');
   assert.equal(globalThis.localStorage.getItem('dg-consent:https://kroki.io'), null);
   await commands[0].onSelected();
   assert.equal(confirms.length, 2);
@@ -147,5 +150,18 @@ test('the draw command toasts when no page is open', async () => {
   plugin.onLoad();
 
   await commands[0].onSelected();
+  assert.deepEqual(ui.toasts.map((t) => t.message), ['Open a page first.']);
+});
+test('the edit command toasts when no page is open', async () => {
+  installGlobals();
+  const { Plugin } = await loadPlugin();
+  const { ui, commands } = startCommand({ record: null });
+  ui.createPanel = () => assert.fail('no panel without a page');
+  const plugin = new Plugin();
+  plugin.ui = ui;
+  plugin.getConfiguration = () => ({ custom: {} });
+  plugin.onLoad();
+
+  await commands[1].onSelected();
   assert.deepEqual(ui.toasts.map((t) => t.message), ['Open a page first.']);
 });

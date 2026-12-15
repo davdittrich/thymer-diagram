@@ -1,3 +1,5 @@
+import { MAX_PICTURE_BYTES } from './source.js';
+
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 
 export function isLoopbackUrl(url) {
@@ -14,11 +16,32 @@ export function validateServer(server) {
   if (url.search || url.hash || url.username || url.password) {
     throw new Error('Kroki server URL must not contain a query, fragment, or credentials');
   }
-  const loopback = url.protocol === 'http:' && LOOPBACK_HOSTS.has(url.hostname);
+  const loopback = url.protocol === 'http:' && isLoopbackUrl(url);
   if (url.protocol !== 'https:' && !loopback) {
     throw new Error('Kroki server must use https, or http on localhost');
   }
   return url;
+}
+
+// Reads the body as text and stops as soon as it cannot fit in a picture.
+async function readText(res) {
+  const reader = res.body?.getReader?.();
+  if (!reader) return res.text();
+  const decoder = new TextDecoder();
+  let text = '';
+  let bytes = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return text + decoder.decode();
+    bytes += value.byteLength;
+    if (bytes > MAX_PICTURE_BYTES) {
+      reader.cancel().catch(() => {});
+      const err = new Error('picture is over the 2 MiB limit');
+      err.overLimit = true;
+      throw err;
+    }
+    text += decoder.decode(value, { stream: true });
+  }
 }
 
 export async function render(server, type, body, signal) {
@@ -26,6 +49,7 @@ export async function render(server, type, body, signal) {
   const timeout = new AbortController();
   const timer = setTimeout(() => timeout.abort(), 30_000);
   let res;
+  let responseText;
   try {
     res = await fetch(`${base}/${type}/svg`, {
       method: 'POST',
@@ -33,9 +57,14 @@ export async function render(server, type, body, signal) {
       body,
       signal: AbortSignal.any([timeout.signal, signal].filter(Boolean)),
     });
+    // A 200 body that stalls or fails is a reach failure; an error body is only detail.
+    responseText = await readText(res).catch((err) => {
+      if (res.status === 200 || signal?.aborted) throw err;
+      return '';
+    });
   } catch (err) {
-    // Caller aborts pass through; timeouts and network failures are reported alike.
-    if (signal?.aborted) throw err;
+    // Caller aborts and the size limit pass through; timeouts and network failures are reported alike.
+    if (signal?.aborted || err.overLimit) throw err;
     const wrapped = new Error('cannot reach server');
     wrapped.cause = err;
     throw wrapped;
@@ -43,13 +72,12 @@ export async function render(server, type, body, signal) {
     clearTimeout(timer);
   }
   if (res.status !== 200) {
-    const text = await res.text().catch(() => '');
-    const detail = text.trim().split('\n').slice(0, 5).join('\n');
+    const detail = responseText.trim().split('\n').slice(0, 5).join('\n');
     const err = new Error(`Kroki server returned ${res.status}${detail ? `\n${detail}` : ''}`);
     err.status = res.status;
     throw err;
   }
-  const svg = await res.text();
+  const svg = responseText;
   const contentType = res.headers?.get?.('content-type') ?? '';
   if (!contentType.includes('svg') && !svg.trim().slice(0, 512).includes('<svg')) {
     throw new Error('server returned non-SVG response');

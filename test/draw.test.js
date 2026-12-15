@@ -106,9 +106,11 @@ test('drawPage() counts unsupported block segments as failed', async () => {
     segments: [{ type: 'mention', text: 'u1' }],
   });
   const ui = makeUi();
-  globalThis.fetch = async () => assert.fail('must not fetch');
+  let fetched = 0;
+  globalThis.fetch = async () => { fetched += 1; return svgResponse(); };
 
   await drawPage(record, 'https://kroki.io', ui, allow);
+  assert.equal(fetched, 0, 'a bad segment must not reach Kroki');
   assert.match(ui.toasts[0].message, /Drawn: 0, unchanged: 0, failed: 1/);
 });
 

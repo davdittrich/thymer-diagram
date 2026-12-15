@@ -9,27 +9,25 @@ export const TYPES = [
 const TEXT_SEGMENTS = new Set(['text', 'code', 'bold', 'italic', 'hashtag', 'link']);
 
 export function normalize(text) {
-  return text.replace(/\r\n/g, '\n').replace(/\t/g, '  ');
+  // Whitespace-only lines are emptied, as linesFromBlock does, so both hash alike.
+  return text.replace(/\r\n/g, '\n').replace(/\t/g, '  ').replace(/^[^\S\n]+$/gm, '');
 }
 
-// Returns the concatenated segment text, or null on the first unsupported segment.
+// Returns { text } with the concatenated segments, or { bad } naming the first unsupported type.
 function segmentText(segments) {
-  if (segments === null || segments === undefined || segments.length === 0) return '';
-  let out = '';
-  for (const seg of segments) {
-    if (TEXT_SEGMENTS.has(seg.type)) out += seg.text ?? '';
-    else if (seg.type === 'linkobj') out += seg.text?.link ?? '';
-    else return null;
+  let text = '';
+  for (const seg of segments ?? []) {
+    if (TEXT_SEGMENTS.has(seg.type)) text += seg.text ?? '';
+    else if (seg.type === 'linkobj') text += seg.text?.link ?? '';
+    else return { bad: seg.type || 'unknown' };
   }
-  return out;
+  return { text };
 }
 
 export function firstLineText(block) {
   const line = block.children?.[0];
   if (!line || line.type !== 'text') return '';
-  const text = segmentText(line.segments);
-  if (text === null) return '';
-  return text.trim().toLowerCase();
+  return segmentText(line.segments).text?.trim().toLowerCase() ?? '';
 }
 
 export function parse(text) {
@@ -48,8 +46,8 @@ export function linesFromBlock(block) {
     if (item.type !== 'text') {
       throw unsupported(item.type || 'unknown', emitted.length + 1);
     }
-    const raw = segmentText(item.segments);
-    if (raw === null) throw unsupported(segmentTypeAt(item), emitted.length + 1);
+    const { text: raw, bad } = segmentText(item.segments);
+    if (bad) throw unsupported(bad, emitted.length + 1);
     // Blank lines emit "" with no trailing spaces, but their children still count.
     emitted.push(raw.trim() === '' ? '' : '  '.repeat(depth) + raw);
     for (const child of item.children ?? []) walk(child, depth + 1);
@@ -66,14 +64,6 @@ function unsupported(type, line) {
   return new Error(`Line ${line}: unsupported ${type}`);
 }
 
-// The offending segment type of a text item whose segmentText() returned null.
-function segmentTypeAt(item) {
-  for (const seg of item.segments ?? []) {
-    if (!TEXT_SEGMENTS.has(seg.type) && seg.type !== 'linkobj') return seg.type || 'unknown';
-  }
-  return 'unknown';
-}
-
 export async function hash(text) {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(normalize(text)));
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
@@ -88,7 +78,14 @@ export function artifactHtml(svg) {
   return `<img src="${svgDataUri(svg)}" style="max-width:100%;height:auto;display:block;background:#fff;">`;
 }
 
+export const MAX_PICTURE_BYTES = 2_097_152;
+
 export function svgSizeCheck(html) {
   const bytes = new TextEncoder().encode(html).length;
-  return { bytes, warn: bytes > 524_288, overLimit: bytes > 2_097_152 };
+  return { bytes, warn: bytes > 524_288, overLimit: bytes > MAX_PICTURE_BYTES };
+}
+
+export function sizedArtifact(svg) {
+  const html = artifactHtml(svg);
+  return { html, ...svgSizeCheck(html) };
 }

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   TYPES, normalize, firstLineText, parse, linesFromBlock, hash,
-  svgDataUri, artifactHtml, svgSizeCheck,
+  svgDataUri, artifactHtml, svgSizeCheck, sizedArtifact,
 } from '../src/source.js';
 
 const textItem = (...segments) => ({ type: 'text', segments });
@@ -220,4 +220,8 @@ test('svgSizeCheck measures UTF-8 bytes and applies warn and refuse caps', () =>
   // Over the 2 MiB cap.
   const huge = svgSizeCheck(artifactHtml('<svg>' + 'a'.repeat(2_097_152) + '</svg>'));
   assert.equal(huge.overLimit, true);
+});
+test('sizedArtifact returns the artifact html with its size verdict', () => {
+  const html = artifactHtml('<svg/>');
+  assert.deepEqual(sizedArtifact('<svg/>'), { html, ...svgSizeCheck(html) });
 });

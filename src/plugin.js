@@ -27,6 +27,19 @@ export class Plugin extends AppPlugin {
       return true;
     };
 
+    // The record both commands act on; toasts when no page is open.
+    const activeRecord = () => {
+      const record = this.ui.getActivePanel()?.getActiveRecord();
+      if (!record) {
+        this.ui.addToaster({
+          title: 'Diagrams as Code',
+          message: 'Open a page first.',
+          dismissible: true,
+        });
+      }
+      return record;
+    };
+
     this.ui.injectCSS(panelCss);
 
     this.ui.addCommandPaletteCommand({
@@ -34,15 +47,8 @@ export class Plugin extends AppPlugin {
       icon: 'ti-sitemap',
       onSelected: async () => {
         refreshConfig();
-        const record = this.ui.getActivePanel()?.getActiveRecord();
-        if (!record) {
-          this.ui.addToaster({
-            title: 'Diagrams as Code',
-            message: 'Open a page first.',
-            dismissible: true,
-          });
-          return;
-        }
+        const record = activeRecord();
+        if (!record) return;
         await drawPage(record, state.krokiUrl, this.ui, consentFn);
       },
     });
@@ -52,15 +58,8 @@ export class Plugin extends AppPlugin {
       icon: 'ti-edit',
       onSelected: async () => {
         refreshConfig();
-        const record = this.ui.getActivePanel()?.getActiveRecord();
-        if (!record) {
-          this.ui.addToaster({
-            title: 'Diagrams as Code',
-            message: 'Open a page first.',
-            dismissible: true,
-          });
-          return;
-        }
+        const record = activeRecord();
+        if (!record) return;
         state.activeRecord = record;
         const panel = (await this.ui.createPanel()) ?? this.ui.getActivePanel();
         if (panel) panel.navigateToCustomType('diagram-editor');

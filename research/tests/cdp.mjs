@@ -1,5 +1,5 @@
 // Attach to the Thymer desktop app (started with --remote-debugging-port=9222).
-// CLI: node probes/cdp.mjs '<js expression>' prints the value from the workspace page.
+// CLI: node research/tests/cdp.mjs '<js expression>' prints the value from the workspace page.
 // Never pass a secret as the expression; import attach() and read it from process.env.
 // Add a probe plugin by UI: Ctrl+P, "Plugins", "Add plugin", "Create a plugin". Editors are CodeMirror 6 in a shadow
 // root: .id--body-{conf,code} .modal-cm-editor, then .cm-content.cmTile (.view or .root.view) and view.dispatch().

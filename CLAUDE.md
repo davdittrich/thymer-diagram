@@ -60,18 +60,22 @@ This protocol applies when ending a Beads implementation workflow. It is subordi
 
 ## Build & Test
 
-_Add your build and test commands here_
-
 ```bash
-# Example:
-# npm install
-# npm test
+npm test            # unit tests (node:test)
+npm run build       # bundle src/ into dist/plugin.js
+npm run check:dist  # dist/plugin.js matches src/
+npm run test:live   # all Kroki types against a live server
+node test/app.mjs   # end to end; Thymer desktop on --remote-debugging-port=9222
 ```
 
 ## Architecture Overview
 
-_Add a brief overview of your project architecture_
+A global Thymer plugin. `src/plugin.js` registers the Draw and Edit commands,
+`src/draw.js` and `src/panel.js` run them, and `src/page.js`, `src/kroki.js`,
+`src/source.js` and `src/consent.js` hold the shared rules. The design is
+`docs/designs/diagrams-as-code.md`.
 
 ## Conventions & Patterns
 
-_Add your project-specific conventions here_
+- Plain JavaScript modules, no runtime dependency.
+- Rebuild `dist/plugin.js` in the same change as `src/`.

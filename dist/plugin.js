@@ -64,26 +64,23 @@ var plugins = (() => {
   ];
   var TEXT_SEGMENTS = /* @__PURE__ */ new Set(["text", "code", "bold", "italic", "hashtag", "link"]);
   function normalize(text) {
-    return text.replace(/\r\n/g, "\n").replace(/\t/g, "  ");
+    return text.replace(/\r\n/g, "\n").replace(/\t/g, "  ").replace(/^[^\S\n]+$/gm, "");
   }
   __name(normalize, "normalize");
   function segmentText(segments) {
-    if (segments === null || segments === void 0 || segments.length === 0) return "";
-    let out = "";
-    for (const seg of segments) {
-      if (TEXT_SEGMENTS.has(seg.type)) out += seg.text ?? "";
-      else if (seg.type === "linkobj") out += seg.text?.link ?? "";
-      else return null;
+    let text = "";
+    for (const seg of segments ?? []) {
+      if (TEXT_SEGMENTS.has(seg.type)) text += seg.text ?? "";
+      else if (seg.type === "linkobj") text += seg.text?.link ?? "";
+      else return { bad: seg.type || "unknown" };
     }
-    return out;
+    return { text };
   }
   __name(segmentText, "segmentText");
   function firstLineText(block) {
     const line = block.children?.[0];
     if (!line || line.type !== "text") return "";
-    const text = segmentText(line.segments);
-    if (text === null) return "";
-    return text.trim().toLowerCase();
+    return segmentText(line.segments).text?.trim().toLowerCase() ?? "";
   }
   __name(firstLineText, "firstLineText");
   function parse(text) {
@@ -101,8 +98,8 @@ var plugins = (() => {
       if (item.type !== "text") {
         throw unsupported(item.type || "unknown", emitted.length + 1);
       }
-      const raw = segmentText(item.segments);
-      if (raw === null) throw unsupported(segmentTypeAt(item), emitted.length + 1);
+      const { text: raw, bad } = segmentText(item.segments);
+      if (bad) throw unsupported(bad, emitted.length + 1);
       emitted.push(raw.trim() === "" ? "" : "  ".repeat(depth) + raw);
       for (const child of item.children ?? []) walk(child, depth + 1);
     }, "walk");
@@ -118,13 +115,6 @@ var plugins = (() => {
     return new Error(`Line ${line}: unsupported ${type}`);
   }
   __name(unsupported, "unsupported");
-  function segmentTypeAt(item) {
-    for (const seg of item.segments ?? []) {
-      if (!TEXT_SEGMENTS.has(seg.type) && seg.type !== "linkobj") return seg.type || "unknown";
-    }
-    return "unknown";
-  }
-  __name(segmentTypeAt, "segmentTypeAt");
   async function hash(text) {
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(normalize(text)));
     return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -139,11 +129,17 @@ var plugins = (() => {
     return `<img src="${svgDataUri(svg)}" style="max-width:100%;height:auto;display:block;background:#fff;">`;
   }
   __name(artifactHtml, "artifactHtml");
+  var MAX_PICTURE_BYTES = 2097152;
   function svgSizeCheck(html) {
     const bytes = new TextEncoder().encode(html).length;
-    return { bytes, warn: bytes > 524288, overLimit: bytes > 2097152 };
+    return { bytes, warn: bytes > 524288, overLimit: bytes > MAX_PICTURE_BYTES };
   }
   __name(svgSizeCheck, "svgSizeCheck");
+  function sizedArtifact(svg) {
+    const html = artifactHtml(svg);
+    return { html, ...svgSizeCheck(html) };
+  }
+  __name(sizedArtifact, "sizedArtifact");
 
   // src/kroki.js
   var LOOPBACK_HOSTS = /* @__PURE__ */ new Set(["localhost", "127.0.0.1", "[::1]"]);
@@ -161,18 +157,40 @@ var plugins = (() => {
     if (url.search || url.hash || url.username || url.password) {
       throw new Error("Kroki server URL must not contain a query, fragment, or credentials");
     }
-    const loopback = url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname);
+    const loopback = url.protocol === "http:" && isLoopbackUrl(url);
     if (url.protocol !== "https:" && !loopback) {
       throw new Error("Kroki server must use https, or http on localhost");
     }
     return url;
   }
   __name(validateServer, "validateServer");
+  async function readText(res) {
+    const reader = res.body?.getReader?.();
+    if (!reader) return res.text();
+    const decoder = new TextDecoder();
+    let text = "";
+    let bytes = 0;
+    for (; ; ) {
+      const { done, value } = await reader.read();
+      if (done) return text + decoder.decode();
+      bytes += value.byteLength;
+      if (bytes > MAX_PICTURE_BYTES) {
+        reader.cancel().catch(() => {
+        });
+        const err = new Error("picture is over the 2 MiB limit");
+        err.overLimit = true;
+        throw err;
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+  }
+  __name(readText, "readText");
   async function render(server, type, body, signal) {
     const base = validateServer(server).href.replace(/\/+$/, "");
     const timeout = new AbortController();
     const timer = setTimeout(() => timeout.abort(), 3e4);
     let res;
+    let responseText;
     try {
       res = await fetch(`${base}/${type}/svg`, {
         method: "POST",
@@ -180,8 +198,12 @@ var plugins = (() => {
         body,
         signal: AbortSignal.any([timeout.signal, signal].filter(Boolean))
       });
+      responseText = await readText(res).catch((err) => {
+        if (res.status === 200 || signal?.aborted) throw err;
+        return "";
+      });
     } catch (err) {
-      if (signal?.aborted) throw err;
+      if (signal?.aborted || err.overLimit) throw err;
       const wrapped = new Error("cannot reach server");
       wrapped.cause = err;
       throw wrapped;
@@ -189,14 +211,13 @@ var plugins = (() => {
       clearTimeout(timer);
     }
     if (res.status !== 200) {
-      const text = await res.text().catch(() => "");
-      const detail = text.trim().split("\n").slice(0, 5).join("\n");
+      const detail = responseText.trim().split("\n").slice(0, 5).join("\n");
       const err = new Error(`Kroki server returned ${res.status}${detail ? `
 ${detail}` : ""}`);
       err.status = res.status;
       throw err;
     }
-    const svg = await res.text();
+    const svg = responseText;
     const contentType = res.headers?.get?.("content-type") ?? "";
     if (!contentType.includes("svg") && !svg.trim().slice(0, 512).includes("<svg")) {
       throw new Error("server returned non-SVG response");
@@ -235,15 +256,28 @@ ${detail}` : ""}`);
     return matches.find((item) => item.parent_guid === block.parent_guid) ?? matches[0];
   }
   __name(picture, "picture");
+  async function appendLines(record, block, prev, lines, created) {
+    for (const line of lines) {
+      const child = await record.createLineItem(block, prev, "text", [{ type: "text", text: line }], null);
+      if (!child) throw new Error("could not write a block line");
+      created.push(child);
+      prev = child;
+    }
+  }
+  __name(appendLines, "appendLines");
   async function createBlock(record, text) {
     const block = await record.createLineItem(null, null, "block", null, null);
     if (!block) throw new Error("could not create the code block");
-    await block.setHighlightLanguage("plaintext");
-    let prev = null;
-    for (const line of normalize(text).split("\n")) {
-      const child = await record.createLineItem(block, prev, "text", [{ type: "text", text: line }], null);
-      if (!child) throw new Error("could not write a block line");
-      prev = child;
+    const created = [];
+    try {
+      await block.setHighlightLanguage("plaintext");
+      await appendLines(record, block, null, normalize(text).split("\n"), created);
+    } catch (err) {
+      for (const child of [...created].reverse()) await child.delete().catch(() => {
+      });
+      await block.delete().catch(() => {
+      });
+      throw err;
     }
     return block;
   }
@@ -252,51 +286,65 @@ ${detail}` : ""}`);
     const lines = normalize(text).split("\n");
     const { descendants } = await block.getTreeContext();
     const children = block.children ?? [];
-    const reuseFlat = children.every((child) => !child.children?.length) && children.every((child) => child.type === "text");
-    if (reuseFlat) {
-      for (let i = 0; i < Math.min(children.length, lines.length); i += 1) {
-        const ok = await children[i].setSegments([{ type: "text", text: lines[i] }]);
+    const flat = children.every((child) => child.type === "text" && !child.children?.length);
+    const reused = flat ? children.slice(0, lines.length) : [];
+    const old = flat ? children.slice(lines.length) : descendants;
+    const before = [];
+    const created = [];
+    const undo = /* @__PURE__ */ __name(async () => {
+      for (const [i, segments] of before.entries()) await reused[i].setSegments(segments).catch(() => {
+      });
+      for (const child of [...created].reverse()) await child.delete().catch(() => {
+      });
+    }, "undo");
+    try {
+      for (const [i, child] of reused.entries()) {
+        before.push(child.segments);
+        const ok = await child.setSegments([{ type: "text", text: lines[i] }]);
         if (!ok) throw new Error("could not update a block line");
       }
-      let prev = children.at(-1) ?? null;
-      for (const line of lines.slice(children.length)) {
-        const child = await record.createLineItem(block, prev, "text", [{ type: "text", text: line }], null);
-        if (!child) throw new Error("could not write a block line");
-        prev = child;
-      }
-      for (const surplus of children.slice(lines.length).reverse()) {
-        const ok = await surplus.delete();
-        if (!ok) throw new Error("could not delete an old block line");
-      }
-      return;
+      await appendLines(record, block, children.at(-1) ?? null, lines.slice(reused.length), created);
+    } catch (err) {
+      await undo();
+      throw err;
     }
-    const created = [];
+    let deleted = 0;
     try {
-      let prev = children.at(-1) ?? null;
-      for (const line of lines) {
-        const child = await record.createLineItem(block, prev, "text", [{ type: "text", text: line }], null);
-        if (!child) throw new Error("could not write a block line");
-        created.push(child);
-        prev = child;
-      }
-      for (const old of [...descendants].reverse()) {
-        const ok = await old.delete();
+      for (const item of [...old].reverse()) {
+        const ok = await item.delete();
         if (!ok) throw new Error("could not delete old block content");
+        deleted += 1;
       }
     } catch (err) {
-      for (const child of created.reverse()) await child.delete().catch(() => {
-      });
+      if (deleted === 0) await undo();
       throw err;
     }
   }
   __name(writeBlock, "writeBlock");
-  async function savePicture(record, block, type, html, hash2) {
+  var saves = /* @__PURE__ */ new Map();
+  function savePicture(record, block, type, html, hash2) {
+    const previous = saves.get(block.guid) ?? Promise.resolve();
+    const run = previous.then(() => writePicture(record, block, type, html, hash2));
+    const tail = run.catch(() => {
+    });
+    saves.set(block.guid, tail);
+    tail.then(() => {
+      if (saves.get(block.guid) === tail) saves.delete(block.guid);
+    });
+    return run;
+  }
+  __name(savePicture, "savePicture");
+  async function writePicture(record, block, type, html, hash2) {
     const existing = picture(await record.getLineItems(false), block);
     if (existing) {
+      const tag = /* @__PURE__ */ __name(async (value) => {
+        const ok2 = await existing.setMetaProperties({ "dg-src": block.guid, "dg-hash": value });
+        if (!ok2) throw new Error("could not set artifact properties");
+      }, "tag");
+      await tag(null);
       const updated = await existing.updateArtifact({ html, title: type });
       if (!updated) throw new Error("could not update the artifact");
-      const ok2 = await existing.setMetaProperties({ "dg-src": block.guid, "dg-hash": hash2 });
-      if (!ok2) throw new Error("could not set artifact properties");
+      await tag(hash2);
       return existing;
     }
     const parent = block.parent_guid && block.parent_guid !== record.guid ? await block.getParent() : null;
@@ -309,7 +357,7 @@ ${detail}` : ""}`);
     }
     return created;
   }
-  __name(savePicture, "savePicture");
+  __name(writePicture, "writePicture");
 
   // src/draw.js
   var CONCURRENCY = 3;
@@ -350,7 +398,7 @@ ${detail}` : ""}`);
       }
     }
     if (jobs.length > 0 && !isLoopbackUrl(base)) {
-      const consented = await consentFn?.(base.origin);
+      const consented = await consentFn(base.origin);
       if (!consented) {
         ui.addToaster({ title: TOAST_TITLE, message: "Cancelled: consent declined.", dismissible: true });
         return;
@@ -362,11 +410,10 @@ ${detail}` : ""}`);
     const runJob = /* @__PURE__ */ __name(async (job) => {
       try {
         const svg = await render(server, job.type, job.body);
-        const html = artifactHtml(svg);
-        const size = svgSizeCheck(html);
+        const size = sizedArtifact(svg);
         if (size.overLimit) throw new Error(`picture exceeds the 2 MiB limit (${size.bytes} bytes)`);
         if (size.warn) warnings += 1;
-        await savePicture(record, job.block, job.type, html, job.hash);
+        await savePicture(record, job.block, job.type, size.html, job.hash);
         drawn += 1;
       } catch (err) {
         failed += 1;
@@ -448,9 +495,11 @@ First error: ${firstError}`;
     const switchBtn = el("button");
     switchBtn.textContent = "Switch to current page";
     const autoBox = el("input");
+    autoBox.type = "checkbox";
     autoBox.checked = true;
     const autoLabel = el("label");
     autoLabel.textContent = "Auto-preview";
+    autoLabel.prepend(autoBox);
     const leftCol = el("div", "dg-col");
     leftCol.appendChild(select);
     leftCol.appendChild(textarea);
@@ -459,7 +508,6 @@ First error: ${firstError}`;
     leftCol.appendChild(buttons);
     const secondRow = el("div", "dg-buttons");
     secondRow.appendChild(switchBtn);
-    secondRow.appendChild(autoBox);
     secondRow.appendChild(autoLabel);
     leftCol.appendChild(secondRow);
     const previewBox = el("div", "dg-preview-box");
@@ -467,6 +515,8 @@ First error: ${firstError}`;
     panelDiv.appendChild(leftCol);
     panelDiv.appendChild(previewBox);
     root.replaceChildren(statusEl, consentBanner, promptBar, errorEl, panelDiv);
+    let record = state.activeRecord;
+    const krokiUrl = state.krokiUrl;
     let blocks = [];
     let currentIndex = -1;
     let currentBlock = null;
@@ -475,10 +525,12 @@ First error: ${firstError}`;
     let cache = null;
     let inflight = null;
     let debounceTimer = null;
-    let conflictBypass = false;
-    const dirty = /* @__PURE__ */ __name(() => state.activeRecord !== null && textarea.value !== loadedText, "dirty");
+    let saving = false;
+    const dirty = /* @__PURE__ */ __name(() => record !== null && textarea.value !== loadedText, "dirty");
     let serverError = false;
+    let previewError = false;
     const showError = /* @__PURE__ */ __name((message, warn = false) => {
+      previewError = false;
       errorEl.textContent = message;
       errorEl.className = warn ? "dg-warn" : "dg-error";
       errorEl.hidden = false;
@@ -509,7 +561,7 @@ First error: ${firstError}`;
     }, "showPrompt");
     let serverUrl = null;
     try {
-      serverUrl = validateServer(state.krokiUrl);
+      serverUrl = validateServer(krokiUrl);
       statusEl.textContent = serverUrl.origin;
     } catch (err) {
       serverError = true;
@@ -518,9 +570,10 @@ First error: ${firstError}`;
     const loopback = serverUrl !== null && isLoopbackUrl(serverUrl);
     let consented = false;
     const origin = serverUrl?.origin ?? "";
-    const readConsent = /* @__PURE__ */ __name(() => hasConsent(origin, state.consentMemory), "readConsent");
-    const saveConsent = /* @__PURE__ */ __name(() => rememberConsent(origin, state.consentMemory), "saveConsent");
     const granted = /* @__PURE__ */ __name(() => loopback || consented, "granted");
+    const askAgain = /* @__PURE__ */ __name(() => {
+      if (serverUrl) consentBanner.hidden = false;
+    }, "askAgain");
     const setEditingEnabled = /* @__PURE__ */ __name((on) => {
       textarea.disabled = !on;
       newBtn.disabled = !on;
@@ -529,8 +582,15 @@ First error: ${firstError}`;
     }, "setEditingEnabled");
     const otherPanelRecord = /* @__PURE__ */ __name(() => state.ui.getPanels?.().find((p) => p !== panel && p.getActiveRecord() !== null)?.getActiveRecord() ?? null, "otherPanelRecord");
     const updateSwitchState = /* @__PURE__ */ __name(() => {
-      switchBtn.disabled = dirty() || !otherPanelRecord();
+      switchBtn.disabled = saving || dirty() || !otherPanelRecord();
     }, "updateSwitchState");
+    const setSaving = /* @__PURE__ */ __name((on) => {
+      saving = on;
+      saveBtn.disabled = on;
+      newBtn.disabled = on;
+      select.disabled = on || blocks.length === 0;
+      updateSwitchState();
+    }, "setSaving");
     const abortInflight = /* @__PURE__ */ __name(() => {
       inflight?.abort();
       inflight = null;
@@ -547,24 +607,29 @@ First error: ${firstError}`;
         clearPreview();
         return;
       }
-      const sourceHash = await hash(textarea.value);
-      if (cache?.hash === sourceHash) {
-        showSvg(cache.svg);
-        return;
-      }
-      if (!granted()) return;
       abortInflight();
       const controller = new AbortController();
       inflight = controller;
       try {
-        const svg = await render(state.krokiUrl, parsed.type, parsed.body, controller.signal);
+        const sourceHash = await hash(textarea.value);
+        if (inflight !== controller || !root.isConnected) return;
+        if (cache?.hash === sourceHash) {
+          showSvg(cache.svg);
+          if (previewError) clearError();
+          return;
+        }
+        if (!granted()) return;
+        const svg = await render(krokiUrl, parsed.type, parsed.body, controller.signal);
         if (inflight !== controller) return;
         if (await hash(textarea.value) !== sourceHash) return;
         cache = { hash: sourceHash, svg };
         showSvg(svg);
-        clearError();
+        if (previewError) clearError();
       } catch (err) {
-        if (inflight === controller && err.name !== "AbortError") showError(err.message);
+        if (inflight === controller && err.name !== "AbortError") {
+          showError(err.message);
+          previewError = true;
+        }
       } finally {
         if (inflight === controller) inflight = null;
       }
@@ -574,11 +639,15 @@ First error: ${firstError}`;
       abortInflight();
       clearTimeout(debounceTimer);
       cache = null;
-      conflictBypass = false;
+      promptBar.hidden = true;
       clearPreview();
       currentIndex = index;
       select.value = String(index);
       currentBlock = blocks[index] ?? null;
+      setEditingEnabled(false);
+      await currentBlock?.getTreeContext().catch(() => {
+      });
+      if (currentIndex !== index) return;
       const { text, error } = linesFromBlock(currentBlock);
       if (error) {
         textarea.value = "";
@@ -587,6 +656,7 @@ First error: ${firstError}`;
         showError(error);
         setEditingEnabled(false);
         newBtn.disabled = false;
+        updateSwitchState();
         return;
       }
       clearError();
@@ -602,19 +672,21 @@ First error: ${firstError}`;
       abortInflight();
       clearTimeout(debounceTimer);
       cache = null;
-      conflictBypass = false;
+      promptBar.hidden = true;
       clearPreview();
       currentBlock = null;
       currentIndex = -1;
+      select.value = "";
       textarea.value = STARTER;
       loadedText = STARTER;
       openHash = null;
       clearError();
       setEditingEnabled(true);
+      updateSwitchState();
     }
     __name(enterAuthoring, "enterAuthoring");
-    async function loadBlocks() {
-      blocks = state.activeRecord ? await diagrams(state.activeRecord) : [];
+    async function listBlocks() {
+      blocks = await diagrams(record);
       select.replaceChildren();
       blocks.forEach((block, i) => {
         const option = el("option");
@@ -622,30 +694,47 @@ First error: ${firstError}`;
         option.textContent = `#${i + 1} ${firstLineText(block)}`;
         select.appendChild(option);
       });
+    }
+    __name(listBlocks, "listBlocks");
+    async function loadBlocks() {
+      setEditingEnabled(false);
+      select.disabled = true;
+      switchBtn.disabled = true;
+      promptBar.hidden = true;
+      await listBlocks();
       const usable = blocks.length > 0;
       select.disabled = !usable;
       if (usable) {
         await loadIndex(0);
       } else {
-        textarea.value = "";
-        loadedText = "";
-        setEditingEnabled(false);
-        autoBox.disabled = true;
         enterAuthoring();
       }
       updateSwitchState();
     }
     __name(loadBlocks, "loadBlocks");
-    async function doSave() {
-      const parsed = parse(textarea.value);
+    async function doSave(overwrite = false) {
+      if (saving) return;
+      promptBar.hidden = true;
+      const text = textarea.value;
+      const parsed = parse(text);
       if (!parsed) {
         showError("Add a Kroki type and diagram text before saving.");
         return;
       }
-      let sourceHash = await hash(textarea.value);
-      if (currentBlock) {
-        const items = await state.activeRecord.getLineItems(false);
-        const liveBlock = items.find((item) => item.guid === currentBlock.guid);
+      setSaving(true);
+      try {
+        await writeAndDraw(text, parsed, overwrite);
+      } finally {
+        setSaving(false);
+      }
+    }
+    __name(doSave, "doSave");
+    async function writeAndDraw(text, parsed, overwrite) {
+      const sourceHash = await hash(text);
+      let block = currentBlock;
+      if (block) {
+        const items = await record.getLineItems(false);
+        const liveBlock = items.find((item) => item.guid === block.guid);
         if (!liveBlock) {
           showPrompt(
             "The diagram block was deleted on the page.",
@@ -663,77 +752,74 @@ First error: ${firstError}`;
         await liveBlock.getTreeContext();
         const { text: liveText, error } = linesFromBlock(liveBlock);
         const liveHash = error ? `error:${error}` : await hash(liveText);
-        if (!conflictBypass && openHash !== null && liveHash !== openHash) {
+        if (!overwrite && openHash !== null && liveHash !== openHash) {
           showPrompt(
             "The block changed outside the panel.",
             "Reload",
             "Overwrite",
             () => loadIndex(currentIndex),
-            () => {
-              conflictBypass = true;
-              doSave();
-            }
+            () => doSave(true)
           );
           return;
         }
         try {
-          await writeBlock(state.activeRecord, liveBlock, textarea.value);
+          await writeBlock(record, liveBlock, text);
           openHash = sourceHash;
+          const option = select.children[currentIndex];
+          if (option) option.textContent = `#${currentIndex + 1} ${parsed.type}`;
         } catch (err) {
-          conflictBypass = true;
           showError(err.message);
           return;
         }
       } else {
         try {
-          const block = await createBlock(state.activeRecord, textarea.value);
+          block = await createBlock(record, text);
           currentBlock = block;
           openHash = sourceHash;
-          await loadBlocks();
-          const index = blocks.findIndex((item) => item.guid === block.guid);
-          if (index >= 0) await loadIndex(index);
+          clearError();
+          await listBlocks();
+          currentIndex = blocks.findIndex((item) => item.guid === block.guid);
+          select.value = String(currentIndex);
         } catch (err) {
           showError(err.message);
           return;
         }
-        sourceHash = await hash(textarea.value);
       }
-      if (!granted()) return;
-      loadedText = textarea.value;
-      conflictBypass = false;
+      loadedText = text;
+      if (!granted()) {
+        askAgain();
+        return;
+      }
       let svg;
       if (cache?.hash === sourceHash) {
         svg = cache.svg;
       } else {
-        abortInflight();
-        const controller = new AbortController();
-        inflight = controller;
         try {
-          svg = await render(state.krokiUrl, parsed.type, parsed.body, controller.signal);
+          svg = await render(krokiUrl, parsed.type, parsed.body);
         } catch (err) {
-          if (inflight === controller && err.name !== "AbortError") showError(err.message);
+          showError(err.message);
           return;
-        } finally {
-          if (inflight === controller) inflight = null;
         }
       }
-      const html = artifactHtml(svg);
-      const size = svgSizeCheck(html);
+      const size = sizedArtifact(svg);
       if (size.overLimit) {
         showError(`Picture is over the 2 MiB limit (${size.bytes} bytes); nothing was saved.`);
         return;
       }
       if (size.warn) showError(`Picture is over 512 KiB (${size.bytes} bytes) but was saved.`, true);
       try {
-        await savePicture(state.activeRecord, currentBlock, parsed.type, html, sourceHash);
-        clearError();
+        const live = (await record.getLineItems(false)).find((item) => item.guid === block.guid);
+        if (!live) return;
+        await live.getTreeContext();
+        const current = linesFromBlock(live);
+        if (current.error || await hash(current.text) !== sourceHash) return;
+        await savePicture(record, block, parsed.type, size.html, sourceHash);
+        if (!size.warn) clearError();
       } catch (err) {
         showError(err.message);
-      } finally {
-        updateSwitchState();
       }
     }
-    __name(doSave, "doSave");
+    __name(writeAndDraw, "writeAndDraw");
     const guardUnsaved = /* @__PURE__ */ __name((action) => {
       if (!dirty()) {
         action();
@@ -744,7 +830,7 @@ First error: ${firstError}`;
     }, "guardUnsaved");
     allowBtn.addEventListener("click", () => {
       consented = true;
-      saveConsent();
+      rememberConsent(origin, state.consentMemory);
       consentBanner.hidden = true;
       if (autoBox.checked && textarea.value) doRender();
     });
@@ -752,16 +838,19 @@ First error: ${firstError}`;
       consentBanner.hidden = true;
     });
     newBtn.addEventListener("click", () => guardUnsaved(enterAuthoring));
-    previewBtn.addEventListener("click", () => doRender());
+    previewBtn.addEventListener("click", () => {
+      if (!granted()) askAgain();
+      doRender();
+    });
     saveBtn.addEventListener("click", () => doSave());
     switchBtn.addEventListener("click", () => {
       const target = otherPanelRecord();
       if (!target || dirty()) return;
-      state.activeRecord = target;
+      record = target;
       loadBlocks();
     });
     autoBox.addEventListener("change", () => {
-      if (autoBox.checked && granted() && currentBlock) doRender();
+      if (autoBox.checked && granted()) doRender();
     });
     textarea.addEventListener("input", () => {
       abortInflight();
@@ -774,7 +863,7 @@ First error: ${firstError}`;
     select.addEventListener("change", () => {
       const index = Number(select.value);
       guardUnsaved(() => loadIndex(index));
-      if (dirty()) select.value = String(currentIndex < 0 ? 0 : currentIndex);
+      if (dirty()) select.value = String(currentIndex);
     });
     const handlerIds = [];
     const onPanelEvent = /* @__PURE__ */ __name((event) => {
@@ -786,7 +875,7 @@ First error: ${firstError}`;
     }, "onPanelEvent");
     handlerIds.push(state.events.on("panel.closed", onPanelEvent));
     handlerIds.push(state.events.on("panel.navigated", onPanelEvent));
-    if (!state.activeRecord) {
+    if (!record) {
       statusEl.textContent = "Open a page to edit diagrams.";
       select.disabled = true;
       newBtn.disabled = true;
@@ -795,8 +884,8 @@ First error: ${firstError}`;
       setEditingEnabled(false);
       return;
     }
-    if (!loopback && !consented) {
-      consented = readConsent();
+    if (serverUrl && !loopback) {
+      consented = hasConsent(origin, state.consentMemory);
       if (!consented) {
         messageEl.textContent = `Send diagram text to ${origin}?`;
         consentBanner.hidden = false;
@@ -829,21 +918,25 @@ First error: ${firstError}`;
         rememberConsent(origin, state.consentMemory);
         return true;
       }, "consentFn");
+      const activeRecord = /* @__PURE__ */ __name(() => {
+        const record = this.ui.getActivePanel()?.getActiveRecord();
+        if (!record) {
+          this.ui.addToaster({
+            title: "Diagrams as Code",
+            message: "Open a page first.",
+            dismissible: true
+          });
+        }
+        return record;
+      }, "activeRecord");
       this.ui.injectCSS(panel_default);
       this.ui.addCommandPaletteCommand({
         label: "Draw diagrams on this page",
         icon: "ti-sitemap",
         onSelected: /* @__PURE__ */ __name(async () => {
           refreshConfig();
-          const record = this.ui.getActivePanel()?.getActiveRecord();
-          if (!record) {
-            this.ui.addToaster({
-              title: "Diagrams as Code",
-              message: "Open a page first.",
-              dismissible: true
-            });
-            return;
-          }
+          const record = activeRecord();
+          if (!record) return;
           await drawPage(record, state.krokiUrl, this.ui, consentFn);
         }, "onSelected")
       });
@@ -852,15 +945,8 @@ First error: ${firstError}`;
         icon: "ti-edit",
         onSelected: /* @__PURE__ */ __name(async () => {
           refreshConfig();
-          const record = this.ui.getActivePanel()?.getActiveRecord();
-          if (!record) {
-            this.ui.addToaster({
-              title: "Diagrams as Code",
-              message: "Open a page first.",
-              dismissible: true
-            });
-            return;
-          }
+          const record = activeRecord();
+          if (!record) return;
           state.activeRecord = record;
           const panel = await this.ui.createPanel() ?? this.ui.getActivePanel();
           if (panel) panel.navigateToCustomType("diagram-editor");

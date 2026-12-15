@@ -31,15 +31,27 @@ export function picture(items, block) {
   return matches.find((item) => item.parent_guid === block.parent_guid) ?? matches[0];
 }
 
+// Appends one text child per line after prev; each created child goes into created.
+async function appendLines(record, block, prev, lines, created) {
+  for (const line of lines) {
+    const child = await record.createLineItem(block, prev, 'text', [{ type: 'text', text: line }], null);
+    if (!child) throw new Error('could not write a block line');
+    created.push(child);
+    prev = child;
+  }
+}
+
 export async function createBlock(record, text) {
   const block = await record.createLineItem(null, null, 'block', null, null);
   if (!block) throw new Error('could not create the code block');
-  await block.setHighlightLanguage('plaintext'); // false only means highlighting is unset
-  let prev = null;
-  for (const line of normalize(text).split('\n')) {
-    const child = await record.createLineItem(block, prev, 'text', [{ type: 'text', text: line }], null);
-    if (!child) throw new Error('could not write a block line');
-    prev = child;
+  const created = [];
+  try {
+    await block.setHighlightLanguage('plaintext'); // false only means highlighting is unset
+    await appendLines(record, block, null, normalize(text).split('\n'), created);
+  } catch (err) {
+    for (const child of [...created].reverse()) await child.delete().catch(() => {});
+    await block.delete().catch(() => {});
+    throw err;
   }
   return block;
 }
@@ -48,55 +60,68 @@ export async function writeBlock(record, block, text) {
   const lines = normalize(text).split('\n');
   const { descendants } = await block.getTreeContext();
   const children = block.children ?? [];
-  const reuseFlat = children.every((child) => !child.children?.length)
-    && children.every((child) => child.type === 'text');
+  // Flat text lines are rewritten in place; nested or non-text content is replaced.
+  const flat = children.every((child) => child.type === 'text' && !child.children?.length);
+  const reused = flat ? children.slice(0, lines.length) : [];
+  const old = flat ? children.slice(lines.length) : descendants;
 
-  if (reuseFlat) {
-    for (let i = 0; i < Math.min(children.length, lines.length); i += 1) {
-      const ok = await children[i].setSegments([{ type: 'text', text: lines[i] }]);
+  // Write everything before deleting anything, so a failed write can be undone.
+  const before = [];
+  const created = [];
+  const undo = async () => {
+    for (const [i, segments] of before.entries()) await reused[i].setSegments(segments).catch(() => {});
+    for (const child of [...created].reverse()) await child.delete().catch(() => {});
+  };
+  try {
+    for (const [i, child] of reused.entries()) {
+      before.push(child.segments);
+      const ok = await child.setSegments([{ type: 'text', text: lines[i] }]);
       if (!ok) throw new Error('could not update a block line');
     }
-    let prev = children.at(-1) ?? null;
-    for (const line of lines.slice(children.length)) {
-      const child = await record.createLineItem(block, prev, 'text', [{ type: 'text', text: line }], null);
-      if (!child) throw new Error('could not write a block line');
-      prev = child;
-    }
-    for (const surplus of children.slice(lines.length).reverse()) {
-      const ok = await surplus.delete();
-      if (!ok) throw new Error('could not delete an old block line');
-    }
-    return;
+    await appendLines(record, block, children.at(-1) ?? null, lines.slice(reused.length), created);
+  } catch (err) {
+    await undo();
+    throw err;
   }
 
-  // Nested or non-text content: add the new lines first, then delete the old
-  // subtree deepest-first, because Thymer rejects deleting a parent with children.
-  const created = [];
+  // Deepest-first, because Thymer rejects deleting a parent with children.
+  let deleted = 0;
   try {
-    let prev = children.at(-1) ?? null;
-    for (const line of lines) {
-      const child = await record.createLineItem(block, prev, 'text', [{ type: 'text', text: line }], null);
-      if (!child) throw new Error('could not write a block line');
-      created.push(child);
-      prev = child;
-    }
-    for (const old of [...descendants].reverse()) {
-      const ok = await old.delete();
+    for (const item of [...old].reverse()) {
+      const ok = await item.delete();
       if (!ok) throw new Error('could not delete old block content');
+      deleted += 1;
     }
   } catch (err) {
-    for (const child of created.reverse()) await child.delete().catch(() => {});
+    // Once an old line is gone, the new text is the only whole copy: keep it.
+    if (deleted === 0) await undo();
     throw err;
   }
 }
 
-export async function savePicture(record, block, type, html, hash) {
+// One save per block at a time: a second call waits and then sees the first artifact.
+const saves = new Map();
+
+export function savePicture(record, block, type, html, hash) {
+  const previous = saves.get(block.guid) ?? Promise.resolve();
+  const run = previous.then(() => writePicture(record, block, type, html, hash));
+  const tail = run.catch(() => {}); // a failure must not block the next call
+  saves.set(block.guid, tail);
+  tail.then(() => { if (saves.get(block.guid) === tail) saves.delete(block.guid); });
+  return run;
+}
+
+async function writePicture(record, block, type, html, hash) {
   const existing = picture(await record.getLineItems(false), block);
   if (existing) {
+    const tag = async (value) => {
+      const ok = await existing.setMetaProperties({ 'dg-src': block.guid, 'dg-hash': value });
+      if (!ok) throw new Error('could not set artifact properties');
+    };
+    await tag(null); // any failure below leaves the picture marked outdated
     const updated = await existing.updateArtifact({ html, title: type });
     if (!updated) throw new Error('could not update the artifact');
-    const ok = await existing.setMetaProperties({ 'dg-src': block.guid, 'dg-hash': hash });
-    if (!ok) throw new Error('could not set artifact properties');
+    await tag(hash);
     return existing;
   }
   const parent = block.parent_guid && block.parent_guid !== record.guid

@@ -283,15 +283,40 @@ try {
   check('edit command opens the diagram-editor panel', Boolean(editor));
   const banner = await bannerDisplay();
   check('consent banner is not shown once consent is stored', banner === 'none', `display: ${banner}`);
+  const box = await ev(`(()=>{${SHADOW_FIND} const b=find(document,'.dg-panel input');if(!b)return null;
+   const was=b.checked;b.click();const now=b.checked;b.click();return JSON.stringify({type:b.type,was,now})})()`);
+  check('auto-preview is a checkbox a click switches off', box === '{"type":"checkbox","was":true,"now":false}', String(box));
+  const preview = await poll(() => ev(`(()=>{${SHADOW_FIND} return find(document,'img.dg-preview')?1:null})()`), 20000);
+  check('the panel shows a preview after it opens', Boolean(preview));
+
+  // --- Save from the panel redraws the existing picture ----------------------------
+  const edited = [...SOURCE, '  B --> C[End]'].join('\n');
+  const editedHash = createHash('sha256').update(edited).digest('hex');
+  await ev(`(()=>{${SHADOW_FIND} const a=find(document,'.dg-editor');a.value=${JSON.stringify(edited)};a.dispatchEvent(new Event('input'));
+   const panel=find(document,'.dg-panel');[...panel.querySelectorAll('button')].find(b=>b.textContent==='Save').click();return 1})()`);
+  const saved = () => ev(`(async()=>{const p=window.__dg;const rec=p.data.getRecord(window.__rec);
+   const arts=(await rec.getLineItems(false)).filter(i=>i.type==='artifact'&&i.props&&i.props['dg-src']===window.__blk);
+   return JSON.stringify({count:arts.length,hash:arts[0]?.props['dg-hash']??null})})()`);
+  const redrawn = await poll(async () => (JSON.parse(await saved()).hash === editedHash ? true : null), 30000);
+  const after = await saved();
+  const shown = await ev(`(()=>{${SHADOW_FIND} const e=find(document,'.dg-error')??find(document,'.dg-warn');return e&&!e.hidden?e.textContent:''})()`);
+  check('panel Save updates the one existing picture and its dg-hash',
+    Boolean(redrawn) && JSON.parse(after).count === 1 && shown === '', `${after} error=${JSON.stringify(shown)}`);
 } catch (err) {
   check('app test run', false, err.message);
 } finally {
   // --- Cleanup ---------------------------------------------------------------------
   try {
     await closeTestPanels([...panelsBeforeIds]);
-    await ev(`(async()=>{const p=window.__dg;if(!p)return 'no handle';
-     if(window.__rec){const rec=p.data.getRecord(window.__rec);if(rec.getName().startsWith('DG app test'))await rec.trash();}
-     return 'cleaned'})()`);
+    const left = await ev(`(async()=>{const p=window.__dg;if(!p)return null;let left=null;
+     if(window.__rec){const rec=p.data.getRecord(window.__rec);if(rec.getName().startsWith('DG app test')){
+       // The SDK has no permanent delete: empty the page, deepest lines first, so Trash keeps no test data.
+       // A parent with children refuses deletion, so pass again until the leaves are gone.
+       try{for(let pass=0;pass<4;pass++)for(const item of (await rec.getLineItems(false)).reverse())await item.delete().catch(()=>{});
+         left=(await rec.getLineItems(false)).length;}
+       finally{await rec.trash();}}}
+     return left})()`);
+    check('scratch page is emptied before it goes to Trash', left === 0, `${left} lines left`);
   } catch (e) { check('test panels and scratch page removed', false, e.message); }
   try {
     const scratch = await ev(`(async()=>{const p=window.__dg;if(!p)return null;

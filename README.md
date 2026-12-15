@@ -59,9 +59,9 @@ vega        vegalite    wavedrom    wireviz
 
 ## Limits and known behavior
 
-* Diagram blocks may only contain plain text segments. Lines with mentions,
-  references, date/time tags, or inline icons are skipped with an error naming
-  the line.
+* Diagram lines may hold only textual parts: plain text, code, bold, italic,
+  hashtags and links. A line with a mention, reference, date/time tag, or inline
+  icon makes the plugin refuse the whole diagram. The error names that line.
 * Encoded artifact HTML over 512 KiB draws a warning; over 2 MiB the plugin
   refuses to save it and keeps the old picture. Thymer's own limit is 30 MiB
   (measured on desktop 1.0.20).
