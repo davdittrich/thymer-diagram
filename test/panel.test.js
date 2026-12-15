@@ -889,8 +889,9 @@ test('a slow Save does not overwrite the picture of newer block text', async () 
   const record = makeRecord();
   makeBlock(record, ['mermaid', 'x']);
   let release;
+  const pending = [];
   globalThis.fetch = async () => {
-    await new Promise((r) => { release = r; });
+    await new Promise((r) => { release = r; pending.push(r); });
     return svgResponse('<svg>old</svg>');
   };
   setup({ record, consent: true });
@@ -902,6 +903,7 @@ test('a slow Save does not overwrite the picture of newer block text', async () 
   release();
   await settle();
   assert.equal(record.items.filter((i) => i.type === 'artifact').length, 0);
+  for (const r of pending) r(); // the mount preview ends too, so its 30 s timer clears
 });
 
 test('a preview that succeeds later keeps the Save error', async () => {
@@ -1016,12 +1018,16 @@ const controlLocks = () => {
 test('controls stay locked while the first load runs, but not while it renders', async () => {
   const record = makeRecord();
   makeBlock(record, ['mermaid', 'x']);
-  globalThis.fetch = () => new Promise(() => {}); // the first render never ends
-  const { ui, panel } = setup({ record, consent: true });
+  // The first render ends only when the panel closes, so its 30 s timer cannot outlive the test.
+  globalThis.fetch = (url, { signal }) => new Promise((resolve, reject) => {
+    signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+  });
+  const { ui, panel, events } = setup({ record, consent: true });
   ui.getPanels = () => [panel, { getActiveRecord: () => makeRecord() }];
   assert.deepEqual(controlLocks(), Array(6).fill(true));
   await settle();
   assert.deepEqual(controlLocks(), Array(6).fill(false));
+  events.emit('panel.closed', { panel });
 });
 
 test('Switch locks the controls and drops a prompt about the old page', async () => {

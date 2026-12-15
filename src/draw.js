@@ -5,7 +5,10 @@ import { diagrams, picture, savePicture } from './page.js';
 const CONCURRENCY = 3;
 const TOAST_TITLE = 'Diagrams as Code';
 
-export async function drawPage(record, server, ui, consentFn) {
+// A 502/503/504 or a network failure may pass on its own; a timeout or a 4xx will not.
+const isTransient = (err) => [502, 503, 504].includes(err.status) || err.cause instanceof TypeError;
+
+export async function drawPage(record, server, ui, consentFn, retryMs = 1000) {
   let base;
   try {
     base = validateServer(server);
@@ -50,9 +53,21 @@ export async function drawPage(record, server, ui, consentFn) {
   let halted = false;
   let next = 0;
 
+  // One retry, unless a 429 has stopped the queue meanwhile.
+  const renderOnce = async (job) => {
+    try {
+      return await render(server, job.type, job.body);
+    } catch (err) {
+      if (!isTransient(err) || halted) throw err;
+      if (retryMs > 0) await new Promise((resolve) => setTimeout(resolve, retryMs));
+      if (halted) throw err;
+      return render(server, job.type, job.body);
+    }
+  };
+
   const runJob = async (job) => {
     try {
-      const svg = await render(server, job.type, job.body);
+      const svg = await renderOnce(job);
       const size = sizedArtifact(svg);
       if (size.overLimit) throw new Error(`picture exceeds the 2 MiB limit (${size.bytes} bytes)`);
       await savePicture(record, job.block, job.type, size.html, job.hash);

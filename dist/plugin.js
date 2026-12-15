@@ -122,7 +122,8 @@ var plugins = (() => {
   __name(hash, "hash");
   function svgDataUri(svg) {
     const stripped = svg.replace(/^\s*<\?xml[^>]*\?>\s*/, "");
-    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(stripped)}`;
+    const escaped = stripped.replace(/[%#&<>"\x00-\x1f\x7f]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`);
+    return `data:image/svg+xml;charset=utf-8,${escaped}`;
   }
   __name(svgDataUri, "svgDataUri");
   function artifactHtml(svg) {
@@ -365,7 +366,8 @@ ${detail}` : ""}`);
   // src/draw.js
   var CONCURRENCY = 3;
   var TOAST_TITLE = "Diagrams as Code";
-  async function drawPage(record, server, ui, consentFn) {
+  var isTransient = /* @__PURE__ */ __name((err) => [502, 503, 504].includes(err.status) || err.cause instanceof TypeError, "isTransient");
+  async function drawPage(record, server, ui, consentFn, retryMs = 1e3) {
     let base;
     try {
       base = validateServer(server);
@@ -410,9 +412,19 @@ ${detail}` : ""}`);
     let drawn = 0;
     let halted = false;
     let next = 0;
+    const renderOnce = /* @__PURE__ */ __name(async (job) => {
+      try {
+        return await render(server, job.type, job.body);
+      } catch (err) {
+        if (!isTransient(err) || halted) throw err;
+        if (retryMs > 0) await new Promise((resolve) => setTimeout(resolve, retryMs));
+        if (halted) throw err;
+        return render(server, job.type, job.body);
+      }
+    }, "renderOnce");
     const runJob = /* @__PURE__ */ __name(async (job) => {
       try {
-        const svg = await render(server, job.type, job.body);
+        const svg = await renderOnce(job);
         const size = sizedArtifact(svg);
         if (size.overLimit) throw new Error(`picture exceeds the 2 MiB limit (${size.bytes} bytes)`);
         await savePicture(record, job.block, job.type, size.html, job.hash);

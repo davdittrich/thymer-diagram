@@ -200,16 +200,21 @@ A request stops after 30 seconds; caller aborts are distinct from timeouts.
 On a status other than 200, the client shows the error's first five lines.
 On 200 OK, it checks that `Content-Type` includes `svg` or that `<svg` appears
 within the leading 512 trimmed characters (handling `<?xml ...?>` prologs).
-The client does not retry failed requests.
+The Draw command retries a block once after a 502, 503, 504 or a network
+failure, after one second, unless a 429 has stopped the queue; the side panel
+and timeouts never retry.
 `test/app.mjs` will verify browser CORS from the Thymer origin.
 
 ### Picture
 
 Both the side-panel preview and the artifact HTML render the SVG via a
-double-quoted `<img src="data:image/svg+xml;charset=utf-8,...">` URI encoded
-with `encodeURIComponent` (after stripping any XML prolog), a white background,
-and `max-width: 100%; height: auto; display: block` (accepting ~2x URI
-expansion vs ~1.33x for Base64 for simplicity within the payload budget).
+double-quoted `<img src="data:image/svg+xml;charset=utf-8,...">` URI. The plugin
+strips any XML prolog and percent-encodes the characters in
+`[%#&<>"\x00-\x1f\x7f]`, which a data URL or the attribute cannot hold. The image has a white background and
+`max-width: 100%; height: auto; display: block`. Measured on live Kroki
+SVGs, this is about 17% smaller than `encodeURIComponent` and decodes to the
+same text through the WHATWG data URL rules. Desktop rendering of the artifact
+is checked by `test/app.mjs`.
 This avoids custom string SVG sanitization and relies on browser-enforced `<img>`
 isolation against script execution and network loads.
 
@@ -369,7 +374,7 @@ so the draw command sees it as outdated.
   the terms page during research, and helper services (like `diagramsnet`) can
   return 503 or 429. *Mitigation:* verify `kroki.io` Terms before publishing
   to the Thymer plugin directory; allow `custom.krokiUrl` override; fail
-  429/5xx without retries.
+  429/5xx; the Draw command retries 502/503/504 once.
 * **E2EE workspace boundary:** rendering sends diagram source out of the
   encrypted workspace. *Mitigation:* display the target server URL in the
   panel and require origin-keyed first-use consent in both the draw command and
@@ -498,8 +503,8 @@ dependencies.
     item.type || 'unknown'`.
   * `async hash(text)`: calls `normalize(text)` internally and returns SHA-256
     hex via `crypto.subtle.digest`.
-  * `svgDataUri(svg)`: strips any XML prolog and encodes as
-    `data:image/svg+xml;charset=utf-8,${encodeURIComponent(s)}`.
+  * `svgDataUri(svg)`: strips any XML prolog and percent-encodes only
+    `[%#&<>"\x00-\x1f\x7f]` after `data:image/svg+xml;charset=utf-8,`.
   * `artifactHtml(svg)`: wraps `svgDataUri(svg)` in double-quoted `<img
     src="..." style="max-width:100%;height:auto;display:block;background:#fff;">`.
   * `svgSizeCheck(html)`: checks UTF-8 byte length of encoded `artifactHtml`
@@ -522,8 +527,8 @@ dependencies.
   Validates `200 OK` has SVG `Content-Type` or `<svg` in the first 512 trimmed
   chars (otherwise throws `Error("server returned non-SVG response")`). Errors
   say `"cannot reach server"` or attach `err.status = res.status` and give the
-  status and first five lines of Kroki's message; the client does not retry
-  failed requests.
+  status and first five lines of Kroki's message; `render` does not retry
+  (the Draw command does, see above).
 
 #### 7. `src/page.js` (Create)
 
@@ -660,7 +665,7 @@ dependencies.
   `source.test.js` covers type parsing (empty body, `\r\n`), `firstLineText`,
   nesting rebuild from `research/tests/t1-paste-tree.txt`, blank parent lines,
   `linkobj` (`segment.text.link`), 2-space tab handling, refused segments with
-  1-based line numbers, `svgDataUri` `encodeURIComponent` / prolog stripping,
+  1-based line numbers, `svgDataUri` selective escaping and data URL round trip / prolog stripping,
   and `svgSizeCheck`.
   `kroki.test.js` covers server URL validation, `AbortSignal` vs timeout,
   `err.status`, and error truncation.

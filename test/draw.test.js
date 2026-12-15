@@ -238,7 +238,7 @@ test('drawPage() warns above 512 KiB but still saves, and refuses above 2 MiB', 
   const ui = makeUi();
   globalThis.fetch = async (url) => {
     if (url.endsWith('/mermaid/svg')) return svgResponse('<svg>ok</svg>');
-    if (url.endsWith('/dot/svg')) return svgResponse('<svg>' + 'é'.repeat(90_000) + '</svg>'); // ~540 KiB encoded
+    if (url.endsWith('/dot/svg')) return svgResponse('<svg>' + 'é'.repeat(300_000) + '</svg>'); // ~600 KB of UTF-8
     return svgResponse('<svg>' + 'a'.repeat(2_097_152) + '</svg>'); // over the 2 MiB cap
   };
 
@@ -248,4 +248,69 @@ test('drawPage() warns above 512 KiB but still saves, and refuses above 2 MiB', 
   assert.match(toast.message, /; 1 warnings/);
   const arts = record.items.filter((i) => i.type === 'artifact');
   assert.equal(arts.length, 2, 'refused block saved nothing');
+});
+const failing = (status) => ({ status, headers: { get: () => '' }, text: async () => 'down' });
+
+test('drawPage() retries a 503 once and counts the block as drawn', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'graph TD']);
+  const ui = makeUi();
+  let calls = 0;
+  globalThis.fetch = async () => (++calls === 1 ? failing(503) : svgResponse());
+
+  await drawPage(record, 'https://kroki.io', ui, allow, 0);
+  assert.equal(calls, 2);
+  assert.deepEqual(ui.toasts.map((t) => t.message), ['Drawn: 1, unchanged: 0, failed: 0']);
+});
+
+test('drawPage() retries a network failure once', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'graph TD']);
+  const ui = makeUi();
+  let calls = 0;
+  globalThis.fetch = async () => { if (++calls === 1) throw new TypeError('fetch failed'); return svgResponse(); };
+
+  await drawPage(record, 'https://kroki.io', ui, allow, 0);
+  assert.equal(calls, 2);
+  assert.match(ui.toasts[0].message, /Drawn: 1, unchanged: 0, failed: 0/);
+});
+
+test('drawPage() reports one failure after two 503 answers', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'graph TD']);
+  const ui = makeUi();
+  let calls = 0;
+  globalThis.fetch = async () => { calls += 1; return failing(503); };
+
+  await drawPage(record, 'https://kroki.io', ui, allow, 0);
+  assert.equal(calls, 2);
+  assert.match(ui.toasts[0].message, /Drawn: 0, unchanged: 0, failed: 1/);
+});
+
+test('drawPage() does not retry a 400 or a timeout', async () => {
+  for (const reply of [() => failing(400), () => { throw new DOMException('timeout', 'AbortError'); }]) {
+    const record = makeRecord();
+    makeBlock(record, ['mermaid', 'graph TD']);
+    let calls = 0;
+    globalThis.fetch = async () => { calls += 1; return reply(); };
+    await drawPage(record, 'https://kroki.io', makeUi(), allow, 0);
+    assert.equal(calls, 1);
+  }
+});
+
+test('drawPage() does not retry once a 429 has halted the queue', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'a']);
+  makeBlock(record, ['dot', 'b'], { guid: 'b2' });
+  const ui = makeUi();
+  const calls = [];
+  globalThis.fetch = async (url) => {
+    calls.push(url);
+    if (url.endsWith('/mermaid/svg')) { await new Promise((r) => setTimeout(r, 5)); return failing(503); }
+    return failing(429);
+  };
+
+  await drawPage(record, 'https://kroki.io', ui, allow, 20);
+  assert.deepEqual(calls.sort(), ['https://kroki.io/dot/svg', 'https://kroki.io/mermaid/svg']);
+  assert.match(ui.toasts[0].message, /failed: 2/);
 });

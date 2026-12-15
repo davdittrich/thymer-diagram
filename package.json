@@ -9,6 +9,7 @@
   },
   "scripts": {
     "build": "esbuild src/plugin.js --bundle --format=iife --global-name=plugins --keep-names --loader:.css=text --outfile=dist/plugin.js",
+    "pretest": "npm run check:dist",
     "test": "node --test test/*.test.js",
     "test:live": "node test/live.mjs",
     "check:dist": "node --input-type=module -e \"import{execSync}from'node:child_process';import{readFileSync}from'node:fs';const b=execSync('npx esbuild src/plugin.js --bundle --format=iife --global-name=plugins --keep-names --loader:.css=text');if(!b.equals(readFileSync('dist/plugin.js')))process.exit(1)\""

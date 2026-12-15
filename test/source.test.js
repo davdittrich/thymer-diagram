@@ -185,8 +185,16 @@ test('svgDataUri strips the XML prolog and percent-encodes', () => {
   const uri = svgDataUri('<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="x">a&lt;b</svg>');
   assert.ok(uri.startsWith('data:image/svg+xml;charset=utf-8,'));
   const encoded = uri.slice('data:image/svg+xml;charset=utf-8,'.length);
-  assert.equal(encoded, encodeURIComponent('<svg xmlns="x">a&lt;b</svg>'));
+  assert.equal(encoded, '%3Csvg xmlns=%22x%22%3Ea%26lt;b%3C/svg%3E');
   assert.ok(!uri.includes('<?xml'));
+});
+
+test('svgDataUri decodes back to the SVG and stays smaller than encodeURIComponent', async () => {
+  const svg = '<svg a="1" b=\'2\'><text>a&amp;b 100% #x é中\u{1F600}\n\t"q" ?x=1,2;3 \\ \x01</text></svg>';
+  const uri = svgDataUri(svg);
+  assert.equal(await (await fetch(uri)).text(), svg); // the browser's own data: URL decoding
+  assert.ok(!/["&<>#\n\t]/.test(uri.slice('data:image/svg+xml;charset=utf-8,'.length)));
+  assert.ok(uri.length < 'data:image/svg+xml;charset=utf-8,'.length + encodeURIComponent(svg).length);
 });
 
 test('artifactHtml embeds the data URI in a quoted img with white background', () => {
@@ -198,22 +206,22 @@ test('artifactHtml embeds the data URI in a quoted img with white background', (
 
 test('svgSizeCheck measures UTF-8 bytes and applies warn and refuse caps', () => {
   const smallHtml = artifactHtml('<svg/>');
-  // The encoded data URI is pure ASCII, so character length equals byte count.
+  // ASCII only, so character length equals byte count.
   assert.match(smallHtml, /^[\x00-\x7F]*$/);
   const small = svgSizeCheck(smallHtml);
   assert.equal(small.bytes, smallHtml.length);
   assert.deepEqual({ warn: small.warn, overLimit: small.overLimit }, { warn: false, overLimit: false });
 
-  // Each 'é' becomes %C3%A9 (6 ASCII bytes): 50k of them stay under the cap.
+  // Each 'é' stays raw (2 UTF-8 bytes): 50k of them are about 100 KB, under the cap.
   const wideHtml = artifactHtml('<svg>' + 'é'.repeat(50_000) + '</svg>');
-  assert.equal(wideHtml.length, wideHtml.replace(/[^\x00-\x7F]/g, '').length);
   const wide = svgSizeCheck(wideHtml);
-  assert.equal(wide.bytes, wideHtml.length);
+  assert.equal(wide.bytes, new TextEncoder().encode(wideHtml).length);
+  assert.ok(wide.bytes > wideHtml.length);
   assert.ok(wide.bytes < 524_288);
   assert.deepEqual({ warn: wide.warn, overLimit: wide.overLimit }, { warn: false, overLimit: false });
 
-  // 90k 'é' -> 540k encoded bytes clears the 524,288-byte warning cap.
-  const warnHtml = artifactHtml('<svg>' + 'é'.repeat(90_000) + '</svg>');
+  // 300k 'é' -> about 600k bytes clears the 524,288-byte warning cap.
+  const warnHtml = artifactHtml('<svg>' + 'é'.repeat(300_000) + '</svg>');
   const warned = svgSizeCheck(warnHtml);
   assert.deepEqual({ warn: warned.warn, overLimit: warned.overLimit }, { warn: true, overLimit: false });
 
