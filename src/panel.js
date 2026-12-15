@@ -1,6 +1,6 @@
-import { parse, linesFromBlock, firstLineText, hash, svgDataUri, sizedArtifact, pictureLimitMessage } from './source.js';
+import { parse, hash, svgDataUri, sizedArtifact, pictureLimitMessage } from './source.js';
 import { validateServer, isLoopbackUrl, render } from './kroki.js';
-import { diagrams, writeBlock, createBlock, savePicture } from './page.js';
+import { diagrams, diagramArtifacts, saveDiagram } from './page.js';
 import { hasConsent, rememberConsent } from './consent.js';
 
 const AUTO_PREVIEW_MS = 800;
@@ -73,21 +73,22 @@ export function mountPanel(panel, state) {
   let record = state.activeRecord;
   const krokiUrl = state.krokiUrl;
 
-  let blocks = [];
+  let artifacts = [];
   let currentIndex = -1;
-  let currentBlock = null; // null while authoring a new diagram
+  let currentArtifact = null; // null while authoring a new diagram
   let loadedText = '';
-  let openHash = null; // hash of the source when the block was opened
+  let openText = null; // dg-code as stored when the diagram was opened or last saved
   let cache = null; // { hash, svg } from the latest successful preview
   let inflight = null; // AbortController for the running preview request
   let debounceTimer = null;
   let saving = false;
   let view = 0; // moves whenever the panel starts showing something else
-  let loading = false; // the page's block list is on its way
+  let loading = false; // the page's diagram list is on its way
+  let loadFailed = false; // the last list read failed: Switch retries it
 
   const dirty = () => record !== null && textarea.value !== loadedText;
 
-  let serverError = ''; // an invalid server URL stays visible across block loads
+  let serverError = ''; // an invalid server URL stays visible across diagram loads
   let previewError = false; // a preview may clear only what a preview raised
   const showError = (message, warn = false) => {
     previewError = false;
@@ -150,15 +151,15 @@ export function mountPanel(panel, state) {
     .find((p) => p !== panel && p.getActiveRecord() !== null)?.getActiveRecord() ?? null;
 
   const updateSwitchState = () => {
-    switchBtn.disabled = saving || loading || dirty() || !otherPanelRecord();
+    switchBtn.disabled = saving || loading || dirty() || !(otherPanelRecord() || loadFailed);
   };
 
-  // Everything that could start a second Save or replace the block stays locked while one runs.
+  // Everything that could start a second Save or replace the diagram stays locked while one runs.
   const setSaving = (on) => {
     saving = on;
     saveBtn.disabled = on;
     newBtn.disabled = on;
-    select.disabled = on || blocks.length === 0;
+    select.disabled = on || artifacts.length === 0;
     updateSwitchState();
   };
 
@@ -208,6 +209,11 @@ export function mountPanel(panel, state) {
     }
   }
 
+  // The diagram as the page holds it now; undefined once it is deleted or has lost its source.
+  const findLive = async (guid) => diagramArtifacts(await record.getLineItems(false)).find((item) => item.guid === guid);
+
+  const typeOf = (code) => code.split('\n', 1)[0].trim().toLowerCase();
+
   async function loadIndex(index) {
     const mine = ++view;
     abortInflight();
@@ -217,34 +223,39 @@ export function mountPanel(panel, state) {
     clearPreview();
     currentIndex = index;
     select.value = String(index);
-    currentBlock = blocks[index] ?? null;
-    // Its lines may have changed since the list was read; locked so Save cannot run on the old text.
+    if (index >= 0) currentArtifact = artifacts[index] ?? null; // -1: keep the one this panel is bound to
+    // Its code may have changed since the list was read; locked so Save cannot run on the old text.
     setEditingEnabled(false);
-    await currentBlock?.getTreeContext().catch(() => {}); // a deleted block: Save reports it
+    let live;
+    let failure = '';
+    try {
+      live = currentArtifact && (await findLive(currentArtifact.guid));
+    } catch (err) {
+      failure = err.message;
+    }
     if (view !== mine) return;
-    const { text, error } = linesFromBlock(currentBlock);
-    if (error) {
+    if (!live) {
       textarea.value = '';
       loadedText = '';
-      openHash = null;
-      showError(error);
+      openText = null;
+      showError(failure || 'The diagram was deleted on the page.');
       setEditingEnabled(false);
-      newBtn.disabled = false; // New diagram is the spec's recovery path off a bad block
+      newBtn.disabled = false; // New diagram is the way off a missing diagram
       updateSwitchState();
       return;
     }
+    currentArtifact = live;
+    const text = live.props['dg-code'];
     clearError();
     textarea.value = text;
     loadedText = text;
-    const textHash = await hash(text);
-    if (view !== mine) return;
-    openHash = textHash;
+    openText = text;
     setEditingEnabled(true);
     updateSwitchState();
     if (autoBox.checked && granted()) await doRender();
   }
 
-  // Authoring mode: the panel writes a brand-new block on Save.
+  // Authoring mode: the panel creates a brand-new artifact on Save.
   function enterAuthoring() {
     view += 1;
     abortInflight();
@@ -252,46 +263,60 @@ export function mountPanel(panel, state) {
     cache = null;
     promptBar.hidden = true;
     clearPreview();
-    currentBlock = null;
+    currentArtifact = null;
     currentIndex = -1;
     select.value = '';
     textarea.value = STARTER;
     loadedText = STARTER;
-    openHash = null;
+    openText = null;
     clearError();
     setEditingEnabled(true);
     updateSwitchState();
   }
 
-  async function listBlocks() {
-    blocks = await diagrams(record);
+  // One page snapshot feeds the options and the hint, so they always agree.
+  async function listDiagrams() {
+    const items = await record.getLineItems(false);
+    artifacts = diagramArtifacts(items);
+    const typed = (await diagrams(record, items)).length; // never selectable: Draw converts them
     select.replaceChildren();
-    blocks.forEach((block, i) => {
+    artifacts.forEach((item, i) => {
       const option = el('option');
       option.value = String(i);
-      option.textContent = `#${i + 1} ${firstLineText(block)}`;
+      option.textContent = `#${i + 1} ${typeOf(item.props['dg-code'])}`;
       select.appendChild(option);
     });
+    const hint = typed > 0 ? `Run Draw to convert ${typed} code block(s).` : '';
+    statusEl.textContent = [serverUrl?.origin, hint].filter(Boolean).join(' - ');
   }
 
-  async function loadBlocks() {
-    // Nothing may act while the page's blocks are on their way.
-    view += 1; // drops a block load still under way
+  async function loadDiagrams() {
+    // Nothing may act while the page's diagrams are on their way.
+    view += 1; // drops a diagram load still under way
     loading = true;
     setEditingEnabled(false);
     select.disabled = true;
     switchBtn.disabled = true;
     promptBar.hidden = true;
     try {
-      await listBlocks();
+      await listDiagrams();
     } catch (err) {
       loading = false;
+      loadFailed = true; // Switch becomes a retry on the same page
+      artifacts = [];
+      currentArtifact = null;
+      select.replaceChildren();
+      textarea.value = '';
+      loadedText = '';
+      openText = null;
+      clearPreview();
       showError(err.message);
-      updateSwitchState(); // Switch is the way to retry
+      updateSwitchState();
       return;
     }
     loading = false;
-    const usable = blocks.length > 0;
+    loadFailed = false;
+    const usable = artifacts.length > 0;
     select.disabled = !usable;
     if (usable) {
       await loadIndex(0); // auto-select #1
@@ -317,73 +342,33 @@ export function mountPanel(panel, state) {
     }
   }
 
-  // The block as the page holds it now, tree loaded; undefined once it is deleted.
-  const findLive = async (guid) => {
-    const found = (await record.getLineItems(false)).find((item) => item.guid === guid);
-    await found?.getTreeContext();
-    return found;
-  };
-
-  // Writes the block (creating it when authoring), then renders and saves the picture.
+  // Order matters: consent, then render, and only then one saveDiagram call. A failure
+  // before it leaves the page untouched.
   async function writeAndDraw(text, parsed, overwrite) {
-    const sourceHash = await hash(text);
-    let block = currentBlock;
-    if (block) {
-      // Conflict checks against the live page state before rewriting.
-      const liveBlock = await findLive(block.guid);
-      if (!liveBlock) {
-        showPrompt('The diagram block was deleted on the page.', 'Create new', 'Cancel',
-          () => { currentBlock = null; doSave(); }, () => {});
-        return;
-      }
-      const { text: liveText, error } = linesFromBlock(liveBlock);
-      const liveHash = error ? `error:${error}` : await hash(liveText);
-      if (!overwrite && openHash !== null && liveHash !== openHash) {
-        showPrompt('The block changed outside the panel.', 'Reload', 'Overwrite',
-          () => loadIndex(currentIndex),
-          () => doSave(true));
-        return;
-      }
-      try {
-        await writeBlock(record, liveBlock, text);
-        openHash = sourceHash; // this panel's own write must not read as an external change
-        const option = select.children[currentIndex]; // the type line may have changed
-        if (option) option.textContent = `#${currentIndex + 1} ${parsed.type}`;
-      } catch (err) {
-        showError(err.message);
-        return;
-      }
-    } else {
-      try {
-        block = await createBlock(record, text);
-        // Bind the new block before rendering or saving so retries never duplicate it.
-        currentBlock = block;
-        openHash = sourceHash;
-        clearError();
-        // Only the list changes: reloading the block would drop the preview cache.
-        await listBlocks();
-        currentIndex = blocks.findIndex((item) => item.guid === block.guid);
-        select.value = String(currentIndex);
-      } catch (err) {
-        showError(err.message);
+    clearError(); // an earlier complaint no longer applies; a failure below raises its own
+    if (!granted()) { askAgain(); return; } // no consent: nothing rendered, nothing written, editor stays dirty
+
+    let live = null;
+    if (currentArtifact) {
+      live = await findLive(currentArtifact.guid);
+      if (!live) {
+        showPrompt('The diagram was deleted on the page.', 'Create new', 'Cancel',
+          () => { currentArtifact = null; currentIndex = -1; select.value = ''; doSave(); }, () => {});
         return;
       }
     }
 
-    loadedText = text;
-    clearError(); // the text is saved; an earlier complaint no longer applies
-    if (!granted()) { askAgain(); return; } // no consent: the block is written, nothing else
-
+    const sourceHash = await hash(text);
     let svg;
     if (cache?.hash === sourceHash) {
       svg = cache.svg;
     } else {
-      // No abort signal: typing or closing the panel must not drop the picture of a written block.
+      // No abort signal: typing or closing the panel must not drop a Save that has started.
       try {
         svg = await render(krokiUrl, parsed.type, parsed.body);
       } catch (err) {
         showError(err.message);
-        return; // the old picture and dg-hash stay untouched
+        return;
       }
     }
 
@@ -392,21 +377,45 @@ export function mountPanel(panel, state) {
       showError(`${pictureLimitMessage(size.bytes)}; the picture was not saved.`);
       return;
     }
+
+    let saved;
     try {
-      // The block may have moved on while rendering (another panel, a reopened one): skip a stale picture.
-      const live = await findLive(block.guid);
-      if (!live) return;
-      const current = linesFromBlock(live);
-      if (current.error || (await hash(current.text)) !== sourceHash) return;
-      await savePicture(record, block, parsed.type, size.html, sourceHash);
-      if (size.warn) showError(`Picture is over 512 KiB (${size.bytes} bytes) but was saved.`, true);
-      else clearError();
+      // expect turns an edit made elsewhere since this diagram was opened into err.conflict.
+      saved = await saveDiagram(record, live, parsed.type, size.html, text, sourceHash, overwrite ? {} : { expect: openText });
     } catch (err) {
+      if (err.conflict) {
+        showPrompt('The diagram changed outside the panel.', 'Reload', 'Overwrite',
+          () => loadIndex(currentIndex),
+          () => doSave(true));
+        return;
+      }
       showError(err.message);
+      // The code may be stored although the picture failed: a retry must compare against it.
+      const stored = live && (await findLive(live.guid).catch(() => null));
+      if (stored?.props['dg-code'] === text) openText = text;
+      return;
     }
+
+    loadedText = text;
+    openText = text;
+    if (live) {
+      currentArtifact = live;
+      const option = select.children[currentIndex]; // the type line may have changed
+      if (option) option.textContent = `#${currentIndex + 1} ${typeOf(text)}`;
+    } else {
+      // Bind the new artifact before anything else can fail so a retry updates it, never duplicates it.
+      currentArtifact = saved;
+      // Only the list changes: reloading the diagram would drop the preview cache.
+      await listDiagrams();
+      currentIndex = artifacts.findIndex((item) => item.guid === saved.guid);
+      currentArtifact = artifacts[currentIndex] ?? saved;
+      select.value = String(currentIndex);
+    }
+    if (size.warn) showError(`Picture is over 512 KiB (${size.bytes} bytes) but was saved.`, true);
+    else clearError();
   }
 
-  // Block switches and New diagram ask before dropping unsaved edits.
+  // Diagram switches and New diagram ask before dropping unsaved edits.
   const guardUnsaved = (action) => {
     if (!dirty()) { action(); return; }
     showPrompt('You have unsaved edits.', 'Discard', 'Stay', action, () => {});
@@ -427,10 +436,10 @@ export function mountPanel(panel, state) {
   });
   saveBtn.addEventListener('click', () => doSave());
   switchBtn.addEventListener('click', () => {
-    const target = otherPanelRecord();
+    const target = otherPanelRecord() ?? (loadFailed ? record : null);
     if (!target || dirty()) return;
     record = target;
-    loadBlocks();
+    loadDiagrams();
   });
   autoBox.addEventListener('change', () => {
     if (autoBox.checked && granted()) doRender();
@@ -476,5 +485,5 @@ export function mountPanel(panel, state) {
     messageEl.textContent = `Send diagram text to ${origin}?`; // Preview and Save may ask later
     consentBanner.hidden = hasConsent(origin, state.consentMemory);
   }
-  loadBlocks();
+  loadDiagrams();
 }

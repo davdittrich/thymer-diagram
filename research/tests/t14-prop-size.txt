@@ -1,0 +1,5 @@
+Thymer desktop 1.0.20, scratch page in Notes (trashed after), 2026-12-15. Probe: t14-prop-size.mjs.
+Artifact meta property dg-code holds text with non-ASCII characters, quotes and markup. It is stored byte-exact at 1 KB, 100 KB, 1 MB and 4.75 MB.
+Read back through a fresh getLineItems(false); equal to the value written.
+updateArtifact keeps the properties. The page text does not show the property.
+Not tested: a full app restart (the draft plugin does not survive one).

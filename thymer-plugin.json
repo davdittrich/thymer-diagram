@@ -2,9 +2,9 @@
   "id": "davdittrich.diagrams-as-code",
   "name": "Diagrams as Code",
   "author": "davdittrich",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "global",
-  "description": "Draw diagrams from code blocks with Kroki (Mermaid, PlantUML, D2, Graphviz and 28 more) and save them as pictures on the page.",
+  "description": "Draw diagrams with Kroki (Mermaid, PlantUML, D2, Graphviz and 28 more). One collapsed picture line per diagram; the source stays hidden and opens in a side panel.",
   "homepage": "https://github.com/davdittrich/thymer-diagram",
   "files": { "config": "plugin.json", "js": "dist/plugin.js" }
 }

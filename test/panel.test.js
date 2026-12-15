@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { mountPanel } from '../src/panel.js';
 import { svgDataUri, hash } from '../src/source.js';
-import { makeRecord, makeItem, makeBlock, makeUi, makeEvents } from './fake-thymer.js';
+import { makeRecord, makeBlock, makeDiagram, makeUi, makeEvents } from './fake-thymer.js';
 
 // --- Minimal DOM fake -------------------------------------------------------
 
@@ -52,7 +52,7 @@ function findByText(root, tag, text) {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-// Let mountPanel's async block loading and crypto digests settle.
+// Let mountPanel's async diagram loading and crypto digests settle.
 const settle = async () => { for (let i = 0; i < 10; i += 1) await sleep(2); };
 
 const svgResponse = (svg = '<svg>drawn</svg>') => ({
@@ -92,7 +92,11 @@ beforeEach(() => {
   globalThis.fetch = async (url) => { fetches.push(url); return svgResponse(); };
 });
 
+// Every mounted panel closes with its test: its debounce timer and in-flight render must not outlive it.
+const mounted = [];
+
 afterEach(() => {
+  for (const { events, panel } of mounted.splice(0)) events.emit('panel.closed', { panel });
   globalThis.document = originals.document;
   if (originals.localStorage) Object.defineProperty(globalThis, 'localStorage', originals.localStorage);
   else delete globalThis.localStorage;
@@ -110,6 +114,7 @@ function setup({ krokiUrl = 'https://kroki.io', record, consent } = {}) {
   };
   const state = { activeRecord: record ?? null, krokiUrl, ui, events, consentMemory: new Set() };
   mountPanel(panel, state);
+  mounted.push({ events, panel });
   return { panel, state, events, ui };
 }
 
@@ -131,6 +136,11 @@ const grab = () => ({
 
 const promptButton = (label) => findByText(findByClass(dom, 'dg-prompt'), 'button', label);
 
+// A diagram fixture: an artifact line whose dg-code is the given lines.
+const diagram = (record, lines, opts) => makeDiagram(record, lines.join('\n'), opts);
+const removeItem = (record, item) => record.items.splice(record.items.indexOf(item), 1);
+const setCode = (record, guid, code) => { record.items.find((i) => i.guid === guid).props['dg-code'] = code; };
+
 // --- Tests ------------------------------------------------------------------
 
 // The fake DOM has no CSS: a class rule that sets display beats [hidden] in a browser.
@@ -147,10 +157,10 @@ test('every hideable element with a display rule also hides on [hidden]', () => 
   }
 });
 
-test('mounts with a title and lists diagram blocks, auto-selecting the first', async () => {
+test('mounts with a title and lists diagram artifacts, auto-selecting the first', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'graph TD']);
-  makeBlock(record, ['dot', 'digraph{a->b}'], { guid: 'b2' });
+  diagram(record, ['mermaid', 'graph TD']);
+  diagram(record, ['dot', 'digraph{a->b}'], { guid: 'b2' });
   const { panel } = setup({ record });
   await settle();
 
@@ -161,13 +171,36 @@ test('mounts with a title and lists diagram blocks, auto-selecting the first', a
   assert.equal(select.value, '0');
   assert.equal(textarea.value, 'mermaid\ngraph TD');
 
-  // Switching blocks loads that block's source.
+  // Switching diagrams loads that diagram's source.
   select.value = '1';
   fire(select, 'change');
   await settle();
   assert.equal(textarea.value, 'dot\ndigraph{a->b}');
 });
 
+test('typed code blocks are never listed; they only raise the Run Draw hint', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'typed one'], { guid: 't1' });
+  makeBlock(record, ['dot', 'typed two'], { guid: 't2' });
+  makeBlock(record, ['notatype', 'x'], { guid: 't3' });
+  makeDiagram(record, 'Mermaid \ngraph TD', { guid: 'd1' });
+  setup({ record });
+  await settle();
+
+  const { select, status, textarea } = grab();
+  assert.deepEqual(select.children.map((o) => o.textContent), ['#1 mermaid']);
+  assert.equal(textarea.value, 'Mermaid \ngraph TD');
+  assert.ok(status.textContent.startsWith('https://kroki.io'), 'the status line still shows the origin');
+  assert.ok(status.textContent.endsWith('Run Draw to convert 2 code block(s).'));
+});
+
+test('no typed code blocks: the status line is the origin alone', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['notatype', 'x']);
+  setup({ record });
+  await settle();
+  assert.equal(grab().status.textContent, 'https://kroki.io');
+});
 test('disables all controls when no page is open', async () => {
   setup({ record: null });
   await settle();
@@ -178,24 +211,28 @@ test('disables all controls when no page is open', async () => {
   }
 });
 
-test('shows the segment error inline and disables Preview/Save for a bad block', async () => {
+test('a diagram deleted before it loads shows an error and disables Preview and Save but not New diagram', async () => {
   const record = makeRecord();
-  const block = makeBlock(record, ['mermaid', 'graph TD']);
-  record.items.push({ type: 'text', guid: 'bad', parent_guid: block.guid, segments: [{ type: 'mention', text: 'u' }] });
+  diagram(record, ['mermaid', 'x']);
+  const second = diagram(record, ['dot', 'second'], { guid: 'b2' });
   setup({ record, consent: true });
   await settle();
+  removeItem(record, second);
+  reselect(1);
+  await settle();
 
-  const { textarea, error, previewBtn, saveBtn } = grab();
+  const { textarea, error, previewBtn, saveBtn, newBtn } = grab();
   assert.equal(textarea.value, '');
   assert.equal(error.hidden, false);
-  assert.match(error.textContent, /unsupported mention/);
+  assert.match(error.textContent, /deleted/);
   assert.equal(previewBtn.disabled, true);
   assert.equal(saveBtn.disabled, true);
+  assert.equal(newBtn.disabled, false, 'New diagram stays clickable to escape a missing diagram');
 });
 
 test('shows an error banner for an invalid Kroki URL', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'x']);
+  diagram(record, ['mermaid', 'x']);
   setup({ krokiUrl: 'http://kroki.io', record });
   await settle();
   const { status, error } = grab();
@@ -206,7 +243,7 @@ test('shows an error banner for an invalid Kroki URL', async () => {
 
 test('asks consent for non-loopback servers and stores an acceptance', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'x']);
+  diagram(record, ['mermaid', 'x']);
   setup({ record }); // no stored consent
   await settle();
 
@@ -220,12 +257,12 @@ test('asks consent for non-loopback servers and stores an acceptance', async () 
   await settle();
   assert.equal(store.get('dg-consent:https://kroki.io'), '1');
   assert.equal(consentBanner.hidden, true);
-  assert.equal(fetches.length, 1, 'Allow renders the current block');
+  assert.equal(fetches.length, 1, 'Allow renders the current diagram');
 });
 
 test('declined consent is not stored and keeps requests gated', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'x']);
+  diagram(record, ['mermaid', 'x']);
   setup({ record });
   await settle();
 
@@ -241,7 +278,7 @@ test('declined consent is not stored and keeps requests gated', async () => {
 
 test('loopback servers skip the consent banner', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'x']);
+  diagram(record, ['mermaid', 'x']);
   setup({ krokiUrl: 'http://localhost:8000', record });
   await settle();
 
@@ -251,10 +288,10 @@ test('loopback servers skip the consent banner', async () => {
 
 test('auto-preview debounces typing by 800 ms and renders once', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'graph TD']);
+  diagram(record, ['mermaid', 'graph TD']);
   setup({ record, consent: true });
   await settle();
-  assert.equal(fetches.length, 1, 'initial block render');
+  assert.equal(fetches.length, 1, 'initial diagram render');
 
   const { textarea } = grab();
   textarea.value = 'mermaid\ngraph LR';
@@ -267,7 +304,7 @@ test('auto-preview debounces typing by 800 ms and renders once', async () => {
 
 test('preview shows an img data URI and Save reuses the cached SVG', async () => {
   const record = makeRecord();
-  const block = makeBlock(record, ['mermaid', 'graph TD']);
+  const art = diagram(record, ['mermaid', 'graph TD']);
   setup({ record, consent: true });
   await settle();
   assert.equal(fetches.length, 1);
@@ -283,16 +320,15 @@ test('preview shows an img data URI and Save reuses the cached SVG', async () =>
   fire(saveBtn, 'click');
   await settle();
   assert.equal(fetches.length, 1, 'Save reuses the preview cache');
-  const art = record.items.find((i) => i.type === 'artifact');
-  assert.ok(art);
+  assert.equal(artifacts(record).length, 1);
   assert.equal(art.artifact.title, 'mermaid');
-  assert.equal(art.props['dg-src'], block.guid);
+  assert.equal(art.props['dg-code'], 'mermaid\ngraph TD');
   assert.equal(art.props['dg-hash'], await hash('mermaid\ngraph TD'));
 });
 
 test('clearing the editor clears the preview without calling Kroki', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'graph TD']);
+  diagram(record, ['mermaid', 'graph TD']);
   setup({ record, consent: true });
   await settle();
 
@@ -304,23 +340,48 @@ test('clearing the editor clears the preview without calling Kroki', async () =>
   assert.equal(fetches.length, 1, 'no new request for unparsable text');
 });
 
-test('Save without consent writes the block but skips the artifact', async () => {
+// Data-loss guard: without consent a Save must change nothing on the page.
+const untouched = (record) => {
+  assert.deepEqual([record.calls.metas.length, record.calls.updates.length, record.calls.deletes.length], [0, 0, 0]);
+  assert.equal((record.calls.creates ?? []).length, 0);
+};
+
+test('Save without consent changes nothing on the page and the editor stays dirty', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'graph TD']);
+  const art = diagram(record, ['mermaid', 'graph TD']);
   setup({ record }); // no consent
   await settle();
 
-  const { saveBtn } = grab();
+  const { saveBtn, textarea, consentBanner, select } = grab();
+  textarea.value = 'mermaid\nedited';
+  fire(textarea, 'input');
+  consentBanner.hidden = true; // the user declined earlier
   fire(saveBtn, 'click');
   await settle();
   assert.equal(fetches.length, 0, 'no Kroki request without consent');
-  assert.ok(record.calls.setSegments.some((c) => c.segs[0]?.text === 'graph TD'));
-  assert.equal(record.items.find((i) => i.type === 'artifact'), undefined);
+  untouched(record);
+  assert.equal(art.props['dg-code'], 'mermaid\ngraph TD');
+  assert.equal(consentBanner.hidden, false, 'the banner asks again');
+  assert.equal(textarea.value, 'mermaid\nedited', 'editor text kept');
+  select.value = '0';
+  fire(select, 'change');
+  assert.equal(grab().promptBar.hidden, false, 'still dirty: leaving asks Discard or Stay');
+});
+
+test('Save of a new diagram without consent creates nothing', async () => {
+  const record = makeRecord();
+  setup({ record });
+  await settle();
+  fire(grab().saveBtn, 'click');
+  await settle();
+  untouched(record);
+  assert.equal(record.items.length, 0);
+  assert.equal(grab().consentBanner.hidden, false);
 });
 
 test('Save refuses payloads over the 2 MiB cap and keeps the buffer', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'x']);
+  diagram(record, ['mermaid', 'x']);
   globalThis.fetch = async () => svgResponse('<svg>' + 'a'.repeat(2_097_152) + '</svg>');
   setup({ record, consent: true });
   await settle();
@@ -331,12 +392,12 @@ test('Save refuses payloads over the 2 MiB cap and keeps the buffer', async () =
   assert.equal(error.hidden, false);
   assert.match(error.textContent, /^Picture is over the 2 MiB limit \(\d+ bytes\); the picture was not saved\.$/);
   assert.equal(textarea.value, 'mermaid\nx', 'typed buffer kept');
-  assert.equal(record.items.find((i) => i.type === 'artifact'), undefined);
+  untouched(record);
 });
 
 test('Save reports a render failure and keeps the old picture', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'graph TD']);
+  diagram(record, ['mermaid', 'graph TD']);
   setup({ record, consent: true });
   await settle();
   globalThis.fetch = async () => ({ status: 500, text: async () => 'boom' });
@@ -348,7 +409,24 @@ test('Save reports a render failure and keeps the old picture', async () => {
   assert.equal(error.hidden, false);
   assert.match(error.textContent, /500/);
   assert.equal(textarea.value, 'mermaid\nchanged', 'typed buffer kept');
-  assert.equal(record.items.find((i) => i.type === 'artifact'), undefined);
+  untouched(record);
+  assert.equal(artifacts(record)[0].props['dg-code'], 'mermaid\ngraph TD', 'the stored code stays');
+});
+
+// Data-loss guard: Save renders first, so a render failure writes nothing.
+test('a render failure on a new diagram creates and changes nothing', async () => {
+  const record = makeRecord();
+  setup({ record, consent: true });
+  await settle();
+  globalThis.fetch = async () => ({ status: 500, text: async () => 'boom' });
+  const { saveBtn, textarea, error } = grab();
+  textarea.value = 'mermaid\nfresh'; // cache miss
+  fire(saveBtn, 'click');
+  await settle();
+  assert.match(error.textContent, /500/);
+  untouched(record);
+  assert.equal(record.items.length, 0);
+  assert.equal(textarea.value, 'mermaid\nfresh');
 });
 
 test('a page with no diagrams loads the starter source for a new diagram', async () => {
@@ -362,31 +440,36 @@ test('a page with no diagrams loads the starter source for a new diagram', async
   assert.equal(select.disabled, true);
 });
 
-test('Save on a new diagram creates one block, binds it, and never duplicates on retry', async () => {
+test('Save on a new diagram creates one artifact line, binds it, and never duplicates on retry', async () => {
   const record = makeRecord();
   setup({ record, consent: true });
   await settle();
 
-  const { saveBtn, textarea } = grab();
+  const { saveBtn, textarea, select } = grab();
   fire(saveBtn, 'click');
   await settle();
 
-  const blocks = record.items.filter((i) => i.type === 'block');
-  assert.equal(blocks.length, 1, 'exactly one block created');
-  const art = record.items.find((i) => i.type === 'artifact');
-  assert.ok(art, 'artifact saved for the new block');
-  assert.equal(art.props['dg-src'], blocks[0].guid);
+  assert.equal(record.items.filter((i) => i.type === 'block').length, 0, 'no code block is written');
+  assert.equal(artifacts(record).length, 1, 'exactly one artifact created');
+  const art = artifacts(record)[0];
+  assert.equal(art.props['dg-code'], 'mermaid\ngraph LR\n  A --> B');
+  assert.equal(art.props['dg-hash'], await hash('mermaid\ngraph LR\n  A --> B'));
+  assert.equal(art.artifact.title, 'mermaid');
+  assert.deepEqual(select.children.map((o) => o.textContent), ['#1 mermaid']);
 
-  fire(saveBtn, 'click'); // retry must update, not create another block
+  textarea.value = 'mermaid\ngraph LR\n  A --> C';
+  fire(saveBtn, 'click'); // retry must update, not create another artifact
   await settle();
-  assert.equal(record.items.filter((i) => i.type === 'block').length, 1);
-  assert.equal(textarea.value, 'mermaid\ngraph LR\n  A --> B');
+  assert.equal(artifacts(record).length, 1);
+  assert.equal(record.calls.creates.length, 1);
+  assert.equal(art.props['dg-code'], 'mermaid\ngraph LR\n  A --> C');
+  assert.equal(grab().promptBar.hidden, true, 'no false conflict');
 });
 
-test('switching blocks with unsaved edits asks Discard or Stay', async () => {
+test('switching diagrams with unsaved edits asks Discard or Stay', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'first']);
-  makeBlock(record, ['dot', 'second'], { guid: 'b2' });
+  diagram(record, ['mermaid', 'first']);
+  diagram(record, ['dot', 'second'], { guid: 'b2' });
   setup({ record, consent: true });
   await settle();
 
@@ -400,7 +483,7 @@ test('switching blocks with unsaved edits asks Discard or Stay', async () => {
 
   fire(promptButton('Stay'), 'click');
   assert.equal(textarea.value, 'mermaid\nunsaved', 'Stay keeps the buffer');
-  assert.equal(select.value, '0', 'the view snaps back to the loaded block');
+  assert.equal(select.value, '0', 'the view snaps back to the loaded diagram');
 
   select.value = '1';
   fire(select, 'change');
@@ -411,10 +494,10 @@ test('switching blocks with unsaved edits asks Discard or Stay', async () => {
 
 test('Switch to current page reloads from another panel and stays gated on edits', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'page one']);
+  diagram(record, ['mermaid', 'page one']);
   const other = makeRecord();
   other.guid = 'rec2';
-  makeBlock(other, ['d2', 'page two']);
+  diagram(other, ['d2', 'page two']);
   const { ui, panel } = setup({ record, consent: true });
   ui.getPanels = () => [panel, { getActiveRecord: () => null }, { getActiveRecord: () => other }];
   await settle();
@@ -437,26 +520,13 @@ test('Switch to current page reloads from another panel and stays gated on edits
 });
 
 function externalEdit(record) {
-  const liveLine = record.items.find((i) => i.guid === 'blk1-l1');
-  liveLine.segments = [{ type: 'text', text: 'edited elsewhere' }]; // external edit
+  setCode(record, 'dia1', 'mermaid\nedited elsewhere'); // external edit
 }
 
-test('a bad block keeps New diagram available as the recovery path', async () => {
-  const record = makeRecord();
-  const block = makeBlock(record, ['mermaid', 'graph TD']);
-  record.items.push({ type: 'text', guid: 'bad', parent_guid: block.guid, segments: [{ type: 'mention', text: 'u' }] });
-  setup({ record, consent: true });
-  await settle();
-
-  const { newBtn, previewBtn, saveBtn } = grab();
-  assert.equal(previewBtn.disabled, true);
-  assert.equal(saveBtn.disabled, true);
-  assert.equal(newBtn.disabled, false, 'New diagram must stay clickable to escape a bad block');
-});
-
+// (A diagram that cannot load keeps New diagram usable: see the deleted-diagram test near the top.)
 test('a second Save without external edits does not raise a conflict', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'graph TD']);
+  diagram(record, ['mermaid', 'graph TD']);
   setup({ record, consent: true });
   await settle();
 
@@ -474,7 +544,7 @@ test('a second Save without external edits does not raise a conflict', async () 
 
 test('Save aborts on a conflict and Reload loads the live text', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'original']);
+  diagram(record, ['mermaid', 'original']);
   setup({ record, consent: true });
   await settle();
   externalEdit(record);
@@ -483,8 +553,10 @@ test('Save aborts on a conflict and Reload loads the live text', async () => {
   fire(saveBtn, 'click');
   await settle();
   assert.equal(promptBar.hidden, false);
-  assert.match(findByText(promptBar, 'span', 'The block changed outside the panel.')?.textContent ?? '', /changed outside/);
-  assert.equal(record.calls.setSegments.length, 0, 'Save aborted before writing');
+  assert.match(findByText(promptBar, 'span', 'The diagram changed outside the panel.')?.textContent ?? '', /changed outside/);
+  // Data-loss guard: the expect conflict writes nothing.
+  assert.equal(record.calls.metas.length, 0, 'Save aborted before writing');
+  assert.equal(record.calls.updates.length, 0);
 
   fire(promptButton('Reload'), 'click');
   await settle();
@@ -493,7 +565,7 @@ test('Save aborts on a conflict and Reload loads the live text', async () => {
 
 test('Overwrite pushes the buffer through despite a conflict', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'original']);
+  diagram(record, ['mermaid', 'original']);
   setup({ record, consent: true });
   await settle();
   externalEdit(record);
@@ -503,39 +575,67 @@ test('Overwrite pushes the buffer through despite a conflict', async () => {
   await settle();
   fire(promptButton('Overwrite'), 'click');
   await settle();
-  assert.ok(record.calls.setSegments.some((c) => c.segs[0]?.text === 'original'),
+  assert.ok(record.calls.metas.some((c) => c.props['dg-code'] === 'mermaid\noriginal'),
     'the panel buffer wins the overwrite');
+  assert.equal(artifacts(record)[0].props['dg-code'], 'mermaid\noriginal');
 });
 
-test('Save on a block deleted from the page offers Create new or Cancel', async () => {
+test('Save on a diagram deleted from the page offers Create new or Cancel', async () => {
   const record = makeRecord();
-  const block = makeBlock(record, ['mermaid', 'temp']);
+  const art = diagram(record, ['mermaid', 'temp']);
   setup({ record, consent: true });
   await settle();
 
-  const items = record.items.findIndex((i) => i.guid === block.guid);
-  record.items.splice(items, 3); // drop the block and its two lines
+  removeItem(record, art);
 
   const { saveBtn, promptBar } = grab();
   fire(saveBtn, 'click');
   await settle();
   assert.equal(promptBar.hidden, false);
-  assert.match(findByText(promptBar, 'span', 'The diagram block was deleted on the page.')?.textContent ?? '', /deleted/);
+  assert.match(findByText(promptBar, 'span', 'The diagram was deleted on the page.')?.textContent ?? '', /deleted/);
+  untouched(record);
 
   fire(promptButton('Cancel'), 'click');
-  assert.equal(record.items.filter((i) => i.type === 'block').length, 0);
+  assert.equal(artifacts(record).length, 0);
 
   fire(saveBtn, 'click');
   await settle();
   assert.equal(promptBar.hidden, false, 'the second Save asks again');
   fire(promptButton('Create new'), 'click');
   await settle();
-  assert.equal(record.items.filter((i) => i.type === 'block').length, 1, 'Create new writes a fresh block');
+  assert.equal(artifacts(record).length, 1, 'Create new writes a fresh artifact');
+  assert.equal(artifacts(record)[0].props['dg-code'], 'mermaid\ntemp');
+  assert.deepEqual(grab().select.children.map((o) => o.textContent), ['#1 mermaid']);
+});
+
+test('Create new after a deleted-diagram prompt deselects the old entry, also when the save then fails', async () => {
+  const record = makeRecord();
+  diagram(record, ['mermaid', 'first']);
+  const second = diagram(record, ['dot', 'second'], { guid: 'b2' });
+  setup({ record, consent: true });
+  await settle();
+  const { select, saveBtn, error } = grab();
+  select.value = '1';
+  fire(select, 'change');
+  await settle();
+  assert.equal(select.value, '1', 'control: the second entry is selected');
+  removeItem(record, second);
+
+  grab().textarea.value = 'dot\nedited'; // a new hash: the preview cache cannot serve the save
+  fire(saveBtn, 'click');
+  await settle();
+  globalThis.fetch = async () => { throw new Error('render down'); }; // the new save stops after the prompt
+  fire(promptButton('Create new'), 'click');
+  await settle();
+  assert.equal(error.hidden, false);
+  assert.match(error.textContent, /cannot reach server/);
+  assert.equal(select.value, '', 'no entry stays selected for a diagram that is gone');
+  assert.equal(artifacts(record).length, 1, 'nothing created');
 });
 
 test('closing the panel aborts an in-flight preview and unsubscribes', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'graph TD']);
+  diagram(record, ['mermaid', 'graph TD']);
   let sawAbort = false;
   let call = 0;
   globalThis.fetch = async (url, options) => {
@@ -568,8 +668,6 @@ function findByTag(root, tag) {
 }
 
 const autoBox = () => findByTag(dom, 'input');
-// The block's source lines as they are on the page.
-const pageLines = (record) => record.items.filter((i) => i.type === 'text').map((i) => i.segments[0].text);
 const artifacts = (record) => record.items.filter((i) => i.type === 'artifact');
 
 test('Auto-preview is a checkbox inside its label and stays usable on a page with no diagrams', async () => {
@@ -582,7 +680,7 @@ test('Auto-preview is a checkbox inside its label and stays usable on a page wit
 
 test('Save writes to the page the panel was mounted for', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'mine']);
+  diagram(record, ['mermaid', 'mine']);
   const other = makeRecord();
   const { state } = setup({ record, consent: true });
   await settle();
@@ -592,14 +690,14 @@ test('Save writes to the page the panel was mounted for', async () => {
   textarea.value = 'mermaid\nedited';
   fire(saveBtn, 'click');
   await settle();
-  assert.deepEqual(pageLines(record), ['mermaid', 'edited']);
   assert.equal(artifacts(record).length, 1);
+  assert.equal(artifacts(record)[0].props['dg-code'], 'mermaid\nedited');
   assert.equal(other.items.length, 0);
 });
 
 test('a later config change does not redirect diagram text past consent', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'x']);
+  diagram(record, ['mermaid', 'x']);
   const { state } = setup({ krokiUrl: 'http://localhost:8000', record });
   await settle();
   state.krokiUrl = 'https://elsewhere.example';
@@ -614,9 +712,9 @@ test('a later config change does not redirect diagram text past consent', async 
   assert.deepEqual(fetches, Array(3).fill('http://localhost:8000/mermaid/svg'));
 });
 
-test('a double click on Save creates one block', async () => {
+test('a double click on Save creates one artifact', async () => {
   const record = makeRecord();
-  // The app writes slowly: the second click lands before the first block exists.
+  // The app writes slowly: the second click lands before the first artifact exists.
   const createLineItem = record.createLineItem;
   record.createLineItem = async (...args) => { await sleep(5); return createLineItem(...args); };
   setup({ record, consent: true });
@@ -627,13 +725,13 @@ test('a double click on Save creates one block', async () => {
   fire(saveBtn, 'click');
   await settle();
   await settle();
-  assert.equal(record.items.filter((i) => i.type === 'block').length, 1);
+  assert.equal(record.calls.creates.length, 1);
   assert.equal(artifacts(record).length, 1);
 });
 
 test('Save, New, select and Switch are disabled while a Save runs', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'x']);
+  diagram(record, ['mermaid', 'x']);
   const other = makeRecord();
   const { ui, panel } = setup({ record, consent: true });
   ui.getPanels = () => [panel, { getActiveRecord: () => other }];
@@ -651,9 +749,9 @@ test('Save, New, select and Switch are disabled while a Save runs', async () => 
 });
 
 for (const [kind, lines] of [['an existing', ['mermaid', 'graph TD']], ['a new', null]]) {
-  test(`Save of ${kind} block writes one snapshot of the text while typing goes on`, async () => {
+  test(`Save of ${kind} diagram writes one snapshot of the text while typing goes on`, async () => {
     const record = makeRecord();
-    if (lines) makeBlock(record, lines);
+    if (lines) diagram(record, lines);
     setup({ record, consent: true });
     await settle();
     autoBox().checked = false;
@@ -664,14 +762,14 @@ for (const [kind, lines] of [['an existing', ['mermaid', 'graph TD']], ['a new',
     textarea.value = 'mermaid\ntyped later';
     fire(textarea, 'input');
     await settle();
-    assert.deepEqual(pageLines(record), ['mermaid', 'saved']);
+    assert.equal(artifacts(record)[0].props['dg-code'], 'mermaid\nsaved');
     assert.equal(artifacts(record)[0].props['dg-hash'], await hash('mermaid\nsaved'));
   });
 }
 
 test('typing during Save does not cancel the picture save', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'x']);
+  diagram(record, ['mermaid', 'x']);
   setup({ record, consent: true });
   await settle();
   autoBox().checked = false;
@@ -688,49 +786,77 @@ test('typing during Save does not cancel the picture save', async () => {
   fire(textarea, 'input');
   release();
   await settle();
-  assert.equal(artifacts(record).length, 1);
+  assert.equal(record.calls.updates.length, 1, 'the picture was saved');
+  assert.equal(artifacts(record)[0].props['dg-hash'], await hash('mermaid\nchanged'));
 });
 
-test('Save without consent leaves the panel clean', async () => {
-  const record = makeRecord();
-  makeBlock(record, ['mermaid', 'first']);
-  makeBlock(record, ['dot', 'second'], { guid: 'b2' });
-  setup({ record });
-  await settle();
+// Observes the write order through the fake: code with a null hash, the picture, then the hash.
+function logWrites(item) {
+  const log = [];
+  const setMeta = item.setMetaProperties;
+  const update = item.updateArtifact;
+  item.setMetaProperties = async (p) => { log.push(['meta', { ...p }]); return setMeta(p); };
+  item.updateArtifact = async (c) => { log.push(['update', { ...c }]); return update(c); };
+  return log;
+}
 
-  const { textarea, saveBtn, select, promptBar } = grab();
-  textarea.value = 'mermaid\nedited';
+test('Save writes the code with a null hash first, then the picture, then the hash', async () => {
+  const record = makeRecord();
+  const art = diagram(record, ['mermaid', 'x']);
+  setup({ record, consent: true });
+  await settle();
+  const log = logWrites(art);
+  const { textarea, saveBtn } = grab();
+  textarea.value = 'mermaid\nnew code';
   fire(saveBtn, 'click');
   await settle();
-  select.value = '1';
+  const newHash = await hash('mermaid\nnew code');
+  assert.deepEqual(log.map(([kind, data]) => [kind, Object.keys(data).sort()]), [
+    ['meta', ['dg-code', 'dg-hash']],
+    ['update', ['html', 'title']],
+    ['meta', ['dg-hash']],
+  ]);
+  assert.equal(log[0][1]['dg-code'], 'mermaid\nnew code');
+  assert.equal(log[0][1]['dg-hash'], null);
+  assert.equal(log[1][1].title, 'mermaid');
+  assert.equal(log[2][1]['dg-hash'], newHash);
+});
+
+test('a failed picture update keeps the new code, the editor dirty, and a retry raises no conflict', async () => {
+  const record = makeRecord();
+  const art = diagram(record, ['mermaid', 'x']);
+  setup({ record, consent: true });
+  await settle();
+  const { textarea, saveBtn, error, promptBar, select } = grab();
+  textarea.value = 'mermaid\nmine';
+  fire(textarea, 'input');
+  record.failUpdate = true;
+  fire(saveBtn, 'click');
+  await settle();
+  assert.equal(error.hidden, false);
+  assert.match(error.textContent, /could not update the artifact/);
+  assert.equal(art.props['dg-code'], 'mermaid\nmine', 'the user code is stored');
+  assert.equal(art.props['dg-hash'], null, 'the picture is marked outdated');
+  assert.equal(textarea.value, 'mermaid\nmine');
+  select.value = '0';
   fire(select, 'change');
-  await settle();
-  assert.equal(promptBar.hidden, true);
-  assert.equal(textarea.value, 'dot\nsecond');
-});
+  assert.equal(promptBar.hidden, false, 'the editor stays dirty');
+  fire(promptButton('Stay'), 'click');
 
-test('a successful write without consent re-arms the conflict check', async () => {
-  const record = makeRecord();
-  makeBlock(record, ['mermaid', 'x']);
-  setup({ record });
-  await settle();
-
-  const { saveBtn, promptBar } = grab();
-  record.failSetSegments = true;
+  record.failUpdate = false;
   fire(saveBtn, 'click');
   await settle();
-  record.failSetSegments = false;
-  fire(saveBtn, 'click');
-  await settle();
-  externalEdit(record);
-  fire(saveBtn, 'click');
-  await settle();
-  assert.equal(promptBar.hidden, false);
+  assert.equal(promptBar.hidden, true, 'the retry is not a false conflict');
+  assert.equal(art.props['dg-hash'], await hash('mermaid\nmine'));
+  assert.equal(error.hidden, true);
+  select.value = '0';
+  fire(select, 'change');
+  assert.equal(promptBar.hidden, true, 'clean after the retry');
 });
 
 test('New diagram deselects the old entry and updates Switch', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'x']);
+  diagram(record, ['mermaid', 'x']);
   const other = makeRecord();
   const { ui, panel } = setup({ record, consent: true });
   ui.getPanels = () => [panel, { getActiveRecord: () => other }];
@@ -772,7 +898,7 @@ test('Save of a new diagram keeps the preview cache and selects the new entry', 
 
 test('Preview and a declined Save ask for consent again', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'x']);
+  diagram(record, ['mermaid', 'x']);
   setup({ record });
   await settle();
 
@@ -789,7 +915,7 @@ test('Preview and a declined Save ask for consent again', async () => {
 
 test('an invalid Kroki URL never brings the consent banner back', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'x']);
+  diagram(record, ['mermaid', 'x']);
   setup({ krokiUrl: 'http://kroki.io', record });
   await settle();
 
@@ -799,23 +925,22 @@ test('an invalid Kroki URL never brings the consent banner back', async () => {
   assert.equal(consentBanner.hidden, true);
 });
 
-test('a conflict prompt closes on Save, block switch and New diagram', async () => {
+test('a conflict prompt closes on Save, diagram switch and New diagram', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'x']);
-  makeBlock(record, ['dot', 'second'], { guid: 'b2' });
+  diagram(record, ['mermaid', 'x']);
+  diagram(record, ['dot', 'second'], { guid: 'b2' });
   setup({ record, consent: true });
   await settle();
   const { saveBtn, select, newBtn, promptBar } = grab();
-  const line = record.items.find((i) => i.guid === 'blk1-l1');
   const conflict = async (text) => {
-    line.segments = [{ type: 'text', text }];
+    setCode(record, 'dia1', `mermaid\n${text}`);
     fire(saveBtn, 'click');
     await settle();
     assert.equal(promptBar.hidden, false);
   };
 
   await conflict('one');
-  line.segments = [{ type: 'text', text: 'x' }];
+  setCode(record, 'dia1', 'mermaid\nx');
   fire(saveBtn, 'click');
   await settle();
   assert.equal(promptBar.hidden, true, 'Save');
@@ -823,7 +948,7 @@ test('a conflict prompt closes on Save, block switch and New diagram', async () 
   await conflict('two');
   select.value = '1';
   fire(select, 'change');
-  assert.equal(promptBar.hidden, true, 'block switch');
+  assert.equal(promptBar.hidden, true, 'diagram switch');
 
   await settle();
   select.value = '0';
@@ -836,7 +961,7 @@ test('a conflict prompt closes on Save, block switch and New diagram', async () 
 
 test('the over-512-KiB warning stays after the picture is saved', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'x']);
+  diagram(record, ['mermaid', 'x']);
   globalThis.fetch = async () => svgResponse('<svg>' + 'a'.repeat(600_000) + '</svg>');
   setup({ record, consent: true });
   await settle();
@@ -849,10 +974,10 @@ test('the over-512-KiB warning stays after the picture is saved', async () => {
 
 test('Save, New and select stay disabled while Switch loads the other page', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'page one']);
+  diagram(record, ['mermaid', 'page one']);
   const other = makeRecord();
   other.guid = 'rec2';
-  makeBlock(other, ['d2', 'page two']);
+  diagram(other, ['d2', 'page two']);
   const { ui, panel } = setup({ record, consent: true });
   ui.getPanels = () => [panel, { getActiveRecord: () => other }];
   await settle();
@@ -865,7 +990,7 @@ test('Save, New and select stay disabled while Switch loads the other page', asy
 
 test('an invalid Kroki URL shows no consent banner at mount', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'x']);
+  diagram(record, ['mermaid', 'x']);
   setup({ krokiUrl: 'http://kroki.io', record });
   await settle();
   assert.equal(grab().consentBanner.hidden, true);
@@ -885,9 +1010,10 @@ test('a second Save of source with a whitespace-only line raises no conflict', a
   assert.equal(promptBar.hidden, true);
 });
 
-test('a slow Save does not overwrite the picture of newer block text', async () => {
+// Data-loss guard: a diagram edited elsewhere while Save renders is never overwritten silently.
+test('an external dg-code change while Save renders opens the Reload or Overwrite prompt and writes nothing', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'x']);
+  diagram(record, ['mermaid', 'x']);
   let release;
   const pending = [];
   globalThis.fetch = async () => {
@@ -899,16 +1025,20 @@ test('a slow Save does not overwrite the picture of newer block text', async () 
   // Mount's auto-preview stays pending; release now belongs to Save's own render.
   fire(grab().saveBtn, 'click');
   await settle();
-  record.items.find((i) => i.guid === 'blk1-l1').segments = [{ type: 'text', text: 'newer' }];
+  setCode(record, 'dia1', 'mermaid\nnewer');
   release();
   await settle();
-  assert.equal(record.items.filter((i) => i.type === 'artifact').length, 0);
+  assert.equal(grab().promptBar.hidden, false);
+  assert.match(findByText(grab().promptBar, 'span', 'The diagram changed outside the panel.')?.textContent ?? '', /changed outside/);
+  assert.equal(record.calls.metas.length, 0);
+  assert.equal(record.calls.updates.length, 0);
+  assert.equal(artifacts(record)[0].props['dg-code'], 'mermaid\nnewer');
   for (const r of pending) r(); // the mount preview ends too, so its 30 s timer clears
 });
 
 test('a preview that succeeds later keeps the Save error', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'x']);
+  diagram(record, ['mermaid', 'x']);
   setup({ record, consent: true });
   await settle();
   const { textarea, saveBtn, previewBtn } = grab();
@@ -924,11 +1054,10 @@ test('a preview that succeeds later keeps the Save error', async () => {
   assert.match(error.textContent, /429/);
 });
 
-test('Switch is enabled again after picking an unsupported block', async () => {
+test('Switch is enabled again after picking a diagram that is gone', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'x']);
-  makeBlock(record, ['dot', 'second'], { guid: 'b2' });
-  record.items.find((i) => i.guid === 'b2-l1').segments = [{ type: 'mention', text: 'm' }];
+  diagram(record, ['mermaid', 'x']);
+  const second = diagram(record, ['dot', 'second'], { guid: 'b2' });
   const other = makeRecord();
   other.guid = 'rec2';
   const { ui, panel } = setup({ record, consent: true });
@@ -937,16 +1066,18 @@ test('Switch is enabled again after picking an unsupported block', async () => {
   const { textarea, select, switchBtn } = grab();
   textarea.value = 'mermaid\ndirty';
   fire(textarea, 'input');
+  removeItem(record, second);
   select.value = '1';
   fire(select, 'change');
   fire(promptButton('Discard'), 'click');
   await settle();
+  assert.match(grab().error.textContent, /deleted/);
   assert.equal(switchBtn.disabled, false);
 });
 
 test('an edit while Preview hashes sends no request for the old text', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'x']);
+  diagram(record, ['mermaid', 'x']);
   setup({ record, consent: true });
   await settle();
   autoBox().checked = false;
@@ -960,9 +1091,9 @@ test('an edit while Preview hashes sends no request for the old text', async () 
   assert.equal(fetches.length, 1);
 });
 
-test('a panel gone while the block loads sends no diagram text', async () => {
+test('a panel gone while the diagram loads sends no diagram text', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'x']);
+  diagram(record, ['mermaid', 'x']);
   const { events, panel } = setup({ record, consent: true });
   dom.isConnected = false;
   events.emit('panel.closed', { panel });
@@ -972,26 +1103,26 @@ test('a panel gone while the block loads sends no diagram text', async () => {
 
 test('a retry after a failed write still asks about an external edit', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'x']);
+  diagram(record, ['mermaid', 'x']);
   setup({ record, consent: true });
   await settle();
 
   const { saveBtn, textarea, promptBar } = grab();
   textarea.value = 'mermaid\nmine';
-  record.failSetSegments = true;
+  record.failMeta = true;
   fire(saveBtn, 'click');
   await settle();
-  record.failSetSegments = false;
+  record.failMeta = false;
   externalEdit(record);
   fire(saveBtn, 'click');
   await settle();
   assert.equal(promptBar.hidden, false);
-  assert.equal(pageLines(record)[1], 'edited elsewhere');
+  assert.equal(artifacts(record)[0].props['dg-code'], 'mermaid\nedited elsewhere');
 });
 
 test('Overwrite of unparsable text leaves no bypass for the next Save', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'x']);
+  diagram(record, ['mermaid', 'x']);
   setup({ record, consent: true });
   await settle();
   externalEdit(record);
@@ -1007,7 +1138,7 @@ test('Overwrite of unparsable text leaves no bypass for the next Save', async ()
   fire(saveBtn, 'click');
   await settle();
   assert.equal(promptBar.hidden, false);
-  assert.equal(pageLines(record)[1], 'edited elsewhere');
+  assert.equal(artifacts(record)[0].props['dg-code'], 'mermaid\nedited elsewhere');
 });
 
 const controlLocks = () => {
@@ -1017,7 +1148,7 @@ const controlLocks = () => {
 
 test('controls stay locked while the first load runs, but not while it renders', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'x']);
+  diagram(record, ['mermaid', 'x']);
   // The first render ends only when the panel closes, so its 30 s timer cannot outlive the test.
   globalThis.fetch = (url, { signal }) => new Promise((resolve, reject) => {
     signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
@@ -1032,7 +1163,7 @@ test('controls stay locked while the first load runs, but not while it renders',
 
 test('Switch locks the controls and drops a prompt about the old page', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'x']);
+  diagram(record, ['mermaid', 'x']);
   const other = makeRecord();
   other.guid = 'rec2';
   const { ui, panel } = setup({ record, consent: true });
@@ -1060,10 +1191,10 @@ test('turning Auto-preview on renders a new diagram', async () => {
   assert.equal(fetches.length, 1);
 });
 
-test('a Save that changes the type relabels the selected entry', async () => {
+test('a Save that changes the type relabels the selected entry from the new dg-code', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'x']);
-  makeBlock(record, ['mermaid', 'y'], { guid: 'b2' });
+  diagram(record, ['mermaid', 'x']);
+  diagram(record, ['mermaid', 'y'], { guid: 'b2' });
   setup({ record, consent: true });
   await settle();
 
@@ -1079,7 +1210,7 @@ test('a Save that changes the type relabels the selected entry', async () => {
 
 test('a cached preview clears an earlier preview error', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'x']);
+  diagram(record, ['mermaid', 'x']);
   setup({ record, consent: true });
   await settle();
   const { textarea, previewBtn } = grab();
@@ -1093,14 +1224,14 @@ test('a cached preview clears an earlier preview error', async () => {
   assert.equal(grab().error.hidden, true);
 });
 
-test('reselecting a block shows the lines it has now', async () => {
+test('reselecting a diagram shows the code it has now', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'x']);
-  makeBlock(record, ['dot', 'second'], { guid: 'b2' });
+  diagram(record, ['mermaid', 'x']);
+  diagram(record, ['dot', 'second'], { guid: 'b2' });
   setup({ record, consent: true });
   await settle();
   const { select, textarea } = grab();
-  record.items.push(makeItem('late', 'text', { segments: [{ type: 'text', text: 'added' }], parent_guid: 'blk1', record }));
+  setCode(record, 'dia1', 'mermaid\nx\nadded');
   select.value = '1';
   fire(select, 'change');
   await settle();
@@ -1139,10 +1270,10 @@ const reselect = (index) => {
 // A panel on one page with another page to switch to.
 async function twoPages() {
   const record = makeRecord();
-  const block = makeBlock(record, ['mermaid', 'page one']);
+  const block = diagram(record, ['mermaid', 'page one']);
   const other = makeRecord();
   other.guid = 'rec2';
-  const otherBlock = makeBlock(other, ['d2', 'page two'], { guid: 'o1' });
+  const otherBlock = diagram(other, ['d2', 'page two'], { guid: 'o1' });
   const env = setup({ record, consent: true });
   env.ui.getPanels = () => [env.panel, { getActiveRecord: () => other }];
   await settle();
@@ -1150,9 +1281,9 @@ async function twoPages() {
   return { ...env, record, block, other, otherBlock };
 }
 
-test('a block load overtaken by Switch neither writes nor unlocks while the page lists', async () => {
-  const { block, other } = await twoPages();
-  const releaseOld = hold(block, 'getTreeContext');
+test('a diagram load overtaken by Switch neither writes nor unlocks while the page lists', async () => {
+  const { record, other } = await twoPages();
+  const releaseOld = hold(record, 'getLineItems');
   reselect(0);
   const releaseList = hold(other, 'getLineItems');
   fire(grab().switchBtn, 'click');
@@ -1164,12 +1295,12 @@ test('a block load overtaken by Switch neither writes nor unlocks while the page
   assert.equal(grab().textarea.value, 'd2\npage two');
 });
 
-test('a block load overtaken by Switch does not unlock an unloaded block', async () => {
-  const { block, otherBlock } = await twoPages();
-  const releaseOld = hold(block, 'getTreeContext');
+test('a diagram load overtaken by Switch does not unlock an unloaded diagram', async () => {
+  const { record, other } = await twoPages();
+  const releaseOld = hold(record, 'getLineItems');
   reselect(0);
-  // The listing reads the new tree once; the second read is the panel's load.
-  const releaseLoad = hold(otherBlock, 'getTreeContext', 2);
+  // The listing reads the new page once; the second read is the panel's load.
+  const releaseLoad = hold(other, 'getLineItems', 2);
   fire(grab().switchBtn, 'click');
   await settle();
   releaseOld();
@@ -1181,27 +1312,13 @@ test('a block load overtaken by Switch does not unlock an unloaded block', async
   assert.equal(grab().textarea.value, 'd2\npage two');
 });
 
-test('a block load overtaken while it hashes does not unlock the controls', async (t) => {
-  const { other } = await twoPages();
-  const releaseHash = holdDigest(t, 1);
-  reselect(0);
-  await settle();
-  const releaseList = hold(other, 'getLineItems');
-  fire(grab().switchBtn, 'click');
-  releaseHash();
-  await settle();
-  assert.deepEqual(controlLocks(), Array(6).fill(true));
-  releaseList();
-  await settle();
-});
-
-test('a late load of a block picked earlier keeps the typed text', async () => {
+test('a late load of a diagram picked earlier keeps the typed text', async () => {
   const record = makeRecord();
-  const block = makeBlock(record, ['mermaid', 'x']);
-  makeBlock(record, ['dot', 'second'], { guid: 'b2' });
+  diagram(record, ['mermaid', 'x']);
+  diagram(record, ['dot', 'second'], { guid: 'b2' });
   setup({ record, consent: true });
   await settle();
-  const release = hold(block, 'getTreeContext');
+  const release = hold(record, 'getLineItems', 1);
   reselect(0);
   reselect(1);
   await settle();
@@ -1213,13 +1330,13 @@ test('a late load of a block picked earlier keeps the typed text', async () => {
   assert.equal(textarea.value, 'dot\ntyped');
 });
 
-// The browser disables New while a block loads; this pins the counter itself.
-test('a block load overtaken by New diagram keeps the starter source', async () => {
+// The browser disables New while a diagram loads; this pins the counter itself.
+test('a diagram load overtaken by New diagram keeps the starter source', async () => {
   const record = makeRecord();
-  const block = makeBlock(record, ['mermaid', 'x']);
+  diagram(record, ['mermaid', 'x']);
   setup({ record, consent: true });
   await settle();
-  const release = hold(block, 'getTreeContext');
+  const release = hold(record, 'getLineItems');
   reselect(0);
   fire(grab().newBtn, 'click');
   release();
@@ -1229,8 +1346,8 @@ test('a block load overtaken by New diagram keeps the starter source', async () 
 
 test('a preview overtaken while it rechecks the text shows no picture on the next block', async (t) => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'x']);
-  makeBlock(record, ['dot', 'second'], { guid: 'b2' });
+  diagram(record, ['mermaid', 'x']);
+  diagram(record, ['dot', 'second'], { guid: 'b2' });
   setup({ record, consent: true });
   await settle();
   autoBox().checked = false;
@@ -1249,7 +1366,7 @@ test('a preview overtaken while it rechecks the text shows no picture on the nex
 
 test('a change in another panel updates Switch', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'x']);
+  diagram(record, ['mermaid', 'x']);
   const { ui, panel, events } = setup({ record, consent: true });
   ui.getPanels = () => [panel];
   await settle();
@@ -1274,7 +1391,7 @@ test('a change in another panel keeps Switch locked while the page lists', async
   assert.equal(grab().switchBtn.disabled, false);
 });
 
-test('a failed block listing shows the message and lets Switch retry', async () => {
+test('a failed diagram listing shows the message and lets Switch retry', async () => {
   const { other } = await twoPages();
   const list = other.getLineItems;
   other.getLineItems = async () => { throw new Error('listing failed'); };
@@ -1293,9 +1410,82 @@ test('a failed block listing shows the message and lets Switch retry', async () 
   assert.equal(error.hidden, true);
 });
 
+test('a failed Switch clears the old page: editor, options and preview', async () => {
+  const { other } = await twoPages();
+  const before = grab();
+  assert.equal(before.textarea.value, 'mermaid\npage one', 'control: the old page was loaded');
+  assert.equal(before.select.children.length, 1);
+  assert.equal(before.previewBox.children.length, 1);
+  other.getLineItems = async () => { throw new Error('listing failed'); };
+
+  fire(before.switchBtn, 'click');
+  await settle();
+  const { textarea, select, previewBox, error, saveBtn } = grab();
+  assert.equal(textarea.value, '', 'no old text left to save onto the new page');
+  assert.equal(select.children.length, 0);
+  assert.equal(previewBox.children.length, 0);
+  assert.equal(error.textContent, 'listing failed');
+  assert.equal(saveBtn.disabled, true);
+});
+
+test('a failed first list read leaves Switch enabled and retries on the same page', async () => {
+  const record = makeRecord();
+  diagram(record, ['mermaid', 'x']);
+  const list = record.getLineItems;
+  record.getLineItems = async () => { throw new Error('listing failed'); };
+  setup({ record, consent: true }); // no other panel: Switch has nothing but the retry
+  await settle();
+  const { error, switchBtn, textarea, saveBtn } = grab();
+  assert.equal(error.textContent, 'listing failed');
+  assert.equal(textarea.value, '');
+  assert.equal(saveBtn.disabled, true);
+  assert.equal(switchBtn.disabled, false, 'Switch is the retry');
+
+  record.getLineItems = list;
+  fire(switchBtn, 'click');
+  await settle();
+  assert.equal(grab().textarea.value, 'mermaid\nx', 'the same page loaded');
+  assert.equal(error.hidden, true);
+  assert.equal(switchBtn.disabled, true, 'nothing to switch to once the list loaded');
+});
+
+test('Reload after a create-save whose list refresh failed loads the live text of the bound diagram', async () => {
+  const record = makeRecord();
+  setup({ record, consent: true });
+  await settle();
+  const { textarea, saveBtn, error, promptBar } = grab();
+  assert.equal(textarea.value, 'mermaid\ngraph LR\n  A --> B', 'control: authoring on an empty page');
+
+  // The create succeeds, then the page read for the list refresh fails.
+  const list = record.getLineItems;
+  const create = record.createArtifact;
+  record.createArtifact = async (...args) => {
+    const art = await create(...args);
+    record.getLineItems = async () => { throw new Error('listing failed'); };
+    return art;
+  };
+  fire(saveBtn, 'click');
+  await settle();
+  assert.equal(error.textContent, 'listing failed');
+  assert.equal(artifacts(record).length, 1, 'control: the artifact exists');
+  const art = artifacts(record)[0];
+
+  // Someone edits the bound diagram; the next Save finds a conflict and offers Reload.
+  record.getLineItems = list;
+  record.createArtifact = create;
+  setCode(record, art.guid, 'mermaid\nedited elsewhere');
+  fire(saveBtn, 'click');
+  await settle();
+  assert.equal(promptBar.hidden, false, 'control: the conflict prompt is up');
+  fire(promptButton('Reload'), 'click');
+  await settle();
+  assert.equal(textarea.value, 'mermaid\nedited elsewhere', 'the bound diagram reloads');
+  assert.equal(error.hidden, true, 'no "deleted" error');
+});
+
 test('a Save that throws shows the message and unlocks', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'x']);
+  diagram(record, ['mermaid', 'x']);
   setup({ record, consent: true });
   await settle();
   record.getLineItems = async () => { throw new Error('page read failed'); };
@@ -1309,7 +1499,7 @@ test('a Save that throws shows the message and unlocks', async () => {
 test('consent is kept for the session when storage reads but cannot write', async () => {
   globalThis.localStorage.setItem = () => { throw new Error('quota'); };
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'x']);
+  diagram(record, ['mermaid', 'x']);
   const { panel, state } = setup({ record });
   await settle();
   fire(grab().allow, 'click');
@@ -1321,7 +1511,7 @@ test('consent is kept for the session when storage reads but cannot write', asyn
 
 test('consent given elsewhere after mount counts and closes the banner', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'x']);
+  diagram(record, ['mermaid', 'x']);
   setup({ record });
   await settle();
   store.set('dg-consent:https://kroki.io', '1');
@@ -1334,7 +1524,7 @@ test('consent given elsewhere after mount counts and closes the banner', async (
 
 test('consent withdrawn after mount gates requests and asks with the server named', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'x']);
+  diagram(record, ['mermaid', 'x']);
   setup({ record, consent: true });
   await settle();
   store.clear();
@@ -1349,13 +1539,15 @@ test('consent withdrawn after mount gates requests and asks with the server name
 
 test('the URL error comes back after another error is cleared', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'x']);
-  makeBlock(record, ['dot', 'second'], { guid: 'b2' });
-  record.items.find((i) => i.guid === 'blk1-l1').segments = [{ type: 'mention', text: 'm' }];
+  diagram(record, ['mermaid', 'x']);
+  const second = diagram(record, ['dot', 'second'], { guid: 'b2' });
   setup({ krokiUrl: 'http://kroki.io', record });
   await settle();
-  assert.match(grab().error.textContent, /unsupported mention/);
+  removeItem(record, second);
   reselect(1);
+  await settle();
+  assert.match(grab().error.textContent, /deleted/);
+  reselect(0);
   await settle();
   const { error } = grab();
   assert.equal(error.hidden, false);
@@ -1364,7 +1556,7 @@ test('the URL error comes back after another error is cleared', async () => {
 
 test('no size warning when the picture was not saved', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'x']);
+  diagram(record, ['mermaid', 'x']);
   setup({ record, consent: true });
   await settle();
   autoBox().checked = false;
@@ -1377,10 +1569,10 @@ test('no size warning when the picture was not saved', async () => {
   textarea.value = 'mermaid\nbig';
   fire(saveBtn, 'click');
   await settle();
-  record.items.find((i) => i.guid === 'blk1-l1').segments = [{ type: 'text', text: 'newer' }];
+  setCode(record, 'dia1', 'mermaid\nnewer');
   release();
   await settle();
-  assert.equal(artifacts(record).length, 0);
+  assert.equal(record.calls.updates.length, 0);
   assert.doesNotMatch(error.textContent, /512 KiB/);
 });
 
@@ -1406,7 +1598,7 @@ test('a panel mounted before any command uses the configured server', async (t) 
 
 test('a Save that stops at consent drops the earlier error', async () => {
   const record = makeRecord();
-  makeBlock(record, ['mermaid', 'x']);
+  diagram(record, ['mermaid', 'x']);
   setup({ krokiUrl: 'http://kroki.io', record });
   await settle();
   const { textarea, saveBtn } = grab();

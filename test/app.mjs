@@ -234,12 +234,21 @@ try {
   await palette('Draw diagrams');
   const drawn = await poll(async () => {
     const found = await ev(`(async()=>{const p=window.__dg;const rec=p.data.getRecord(window.__rec);
-     const all=await rec.getLineItems(false);const art=all.find(i=>i.type==='artifact'&&i.props&&i.props['dg-src']===window.__blk);
-     return art?JSON.stringify({hash:art.props['dg-hash']}):null})()`);
+     const all=await rec.getLineItems(false);const art=all.find(i=>i.type==='artifact'&&i.props&&typeof i.props['dg-code']==='string');
+     return art?JSON.stringify({hash:art.props['dg-hash'],code:art.props['dg-code']}):null})()`);
     return found ? JSON.parse(found) : null;
   }, 30000);
-  check('draw command creates a tagged artifact', drawn !== null, drawn ? `dg-hash ${drawn.hash}` : 'no artifact appeared');
+  check('draw command creates an artifact that holds the source', drawn !== null, drawn ? `dg-hash ${drawn.hash}` : 'no artifact appeared');
   check('artifact dg-hash matches the normalized source hash', drawn?.hash === EXPECTED_HASH, `${drawn?.hash} vs ${EXPECTED_HASH}`);
+  check('artifact dg-code is the exact source', drawn?.code === SOURCE.join('\n'), JSON.stringify(drawn?.code));
+  const afterDraw = JSON.parse(await ev(`(async()=>{const rec=window.__dg.data.getRecord(window.__rec);const all=await rec.getLineItems(false);
+   return JSON.stringify({blockLeft:all.some(i=>i.guid===window.__blk),codeArtifacts:all.filter(i=>i.type==='artifact'&&typeof i.props?.['dg-code']==='string').length,
+    sourceInPageText:document.body.innerText.includes('flowchart TD'),
+    // Positive control: the probe must see a string that is on the page, or its absence proves nothing.
+    knownInPageText:document.body.innerText.includes('AAA-order')})})()`));
+  check('draw deleted the code block and left one artifact line', !afterDraw.blockLeft && afterDraw.codeArtifacts === 1, JSON.stringify(afterDraw));
+  check('the page text probe sees a known page string (positive control)', afterDraw.knownInPageText, JSON.stringify(afterDraw));
+  check('the source is not part of the page text', afterDraw.knownInPageText && !afterDraw.sourceInPageText);
 
   // --- Artifact line rendering: expand and measure -------------------------------
   const expanded = await poll(async () => {
@@ -265,6 +274,48 @@ try {
   } else {
     check('artifact iframe renders with height > 0', false, 'no expanded iframe found');
   }
+
+  // --- A 0.1.0 pair (block plus tagged picture) converts without a Kroki request ---
+  const legacyLines = ['dot', 'digraph{a->b}'];
+  const legacyHash = createHash('sha256').update(legacyLines.join('\n')).digest('hex');
+  const legacy = JSON.parse(await ev(`(async()=>{const p=window.__dg;const rec=p.data.getRecord(window.__rec);
+   const blk=await rec.createLineItem(null,null,'block',null,null);let prev=null;
+   for(const line of ${JSON.stringify(legacyLines)}){prev=await rec.createLineItem(blk,prev,'text',[{type:'text',text:line}],null)}
+   const art=await rec.createArtifact(null,blk,{title:'dot',html:'<!doctype html><body>legacy</body>'});
+   await art.setMetaProperties({'dg-src':blk.guid,'dg-hash':${JSON.stringify(legacyHash)}});
+   window.__legacyBlk=blk.guid;window.__legacyArt=art.guid;window.__fetchCount=0;
+   window.__realFetch=window.fetch;window.fetch=(...a)=>{window.__fetchCount+=1;return window.__realFetch(...a)};
+   return JSON.stringify({ok:true})})()`));
+  check('0.1.0 pair created', legacy.ok === true);
+  await palette('Draw diagrams');
+  const converted = await poll(async () => {
+    const r = JSON.parse(await ev(`(async()=>{const rec=window.__dg.data.getRecord(window.__rec);const all=await rec.getLineItems(false);
+     const art=all.find(i=>i.guid===window.__legacyArt);
+     return JSON.stringify({blockLeft:all.some(i=>i.guid===window.__legacyBlk),code:art?.props?.['dg-code']??null,hash:art?.props?.['dg-hash']??null,fetches:window.__fetchCount})})()`));
+    return r.code !== null && !r.blockLeft ? r : null;
+  }, 30000);
+  await ev('window.fetch=window.__realFetch; 1');
+  check('draw converts a 0.1.0 pair and keeps its picture without a Kroki request',
+    converted !== null && converted.code === legacyLines.join('\n') && converted.hash === legacyHash && converted.fetches === 0, JSON.stringify(converted));
+  // The kept picture must be the original bytes, read back through the blob.
+  const legacyHtml = await ev(`(async()=>{const rec=window.__dg.data.getRecord(window.__rec);
+   const art=(await rec.getLineItems(false)).find(i=>i.guid===window.__legacyArt);
+   const blob=await art?.getBlob();const bytes=blob?await blob.download():null;
+   return bytes?new TextDecoder().decode(bytes):null})()`);
+  check('the converted 0.1.0 artifact keeps its html unchanged', legacyHtml === '<!doctype html><body>legacy</body>', JSON.stringify(legacyHtml));
+  // The plugin writes null to mark a picture outdated (dg-hash) and to drop dg-src.
+  const nulled = JSON.parse(await ev(`(async()=>{const rec=window.__dg.data.getRecord(window.__rec);
+   const art=(await rec.getLineItems(false)).find(i=>i.guid===window.__legacyArt);
+   const ok=await art.setMetaProperties({'dg-hash':null});
+   await new Promise(r=>setTimeout(r,1000));
+   const fresh=(await rec.getLineItems(false)).find(i=>i.guid===window.__legacyArt);
+   const props=fresh?.props??{};
+   return JSON.stringify({ok,hasHash:'dg-hash' in props,value:props['dg-hash']??null,codeKept:typeof props['dg-code']==='string'})})()`));
+  // The plugin treats a missing or null dg-hash as an outdated picture: the old hash must not survive a null write.
+  check('setMetaProperties with a null value leaves no usable dg-hash on the real SDK',
+    nulled.ok === true && nulled.value === null && nulled.codeKept === true, JSON.stringify(nulled));
+  // Leave only the first diagram on the page: the panel opens the first line it finds.
+  await ev(`(async()=>{const rec=window.__dg.data.getRecord(window.__rec);const art=(await rec.getLineItems(false)).find(i=>i.guid===window.__legacyArt);await art?.delete();return 1})()`);
 
   // --- Large artifact storage ------------------------------------------------------
   const big = JSON.parse(await ev(`(async()=>{const p=window.__dg;const rec=p.data.getRecord(window.__rec);
@@ -295,13 +346,13 @@ try {
   await ev(`(()=>{${SHADOW_FIND} const a=find(document,'.dg-editor');a.value=${JSON.stringify(edited)};a.dispatchEvent(new Event('input'));
    const panel=find(document,'.dg-panel');[...panel.querySelectorAll('button')].find(b=>b.textContent==='Save').click();return 1})()`);
   const saved = () => ev(`(async()=>{const p=window.__dg;const rec=p.data.getRecord(window.__rec);
-   const arts=(await rec.getLineItems(false)).filter(i=>i.type==='artifact'&&i.props&&i.props['dg-src']===window.__blk);
-   return JSON.stringify({count:arts.length,hash:arts[0]?.props['dg-hash']??null})})()`);
+   const arts=(await rec.getLineItems(false)).filter(i=>i.type==='artifact'&&typeof i.props?.['dg-code']==='string'&&i.props['dg-code'].startsWith('mermaid'));
+   return JSON.stringify({count:arts.length,hash:arts[0]?.props['dg-hash']??null,code:arts[0]?.props['dg-code']??null,all:arts.map(a=>[a.guid.slice(0,6),a.props['dg-code'].length,String(a.props['dg-hash']).slice(0,6)])})})()`);
   const redrawn = await poll(async () => (JSON.parse(await saved()).hash === editedHash ? true : null), 30000);
   const after = await saved();
   const shown = await ev(`(()=>{${SHADOW_FIND} const e=find(document,'.dg-error')??find(document,'.dg-warn');return e&&!e.hidden?e.textContent:''})()`);
-  check('panel Save updates the one existing picture and its dg-hash',
-    Boolean(redrawn) && JSON.parse(after).count === 1 && shown === '', `${after} error=${JSON.stringify(shown)}`);
+  check('panel Save updates the one existing picture, its source and its dg-hash',
+    Boolean(redrawn) && JSON.parse(after).count === 1 && JSON.parse(after).code === edited && shown === '', `${after} error=${JSON.stringify(shown)}`);
 } catch (err) {
   check('app test run', false, err.message);
 } finally {

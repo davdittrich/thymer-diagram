@@ -1,7 +1,7 @@
 {
   "name": "Diagrams as Code",
   "icon": "ti-sitemap",
-  "description": "Render diagrams from code blocks with Kroki and save SVGs as artifacts.",
+  "description": "Draw diagrams with Kroki. One collapsed picture line per diagram; the source opens in a side panel.",
   "ver": 1,
   "custom": {
     "krokiUrl": "https://kroki.io"

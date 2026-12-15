@@ -1,19 +1,20 @@
 # Diagrams as code for Thymer with Kroki
 
 Diagrams as Code is a [Thymer](https://thymer.com) plugin that draws diagrams
-from text. You write the diagram in an ordinary code block, with the
-[Kroki](https://kroki.io) type on line 1 and the source below it. The plugin
-sends that text to a Kroki server and saves the SVG it gets back as a picture
-directly under the block. A side panel lets you write and edit a diagram with a
-live preview, so Thymer's autoformatting never touches your source.
+from text. Each diagram is one collapsed line on the page: expand it to see the
+picture. The diagram source sits hidden inside that line and opens only in a
+side panel, with a live preview, where you write and edit it. The plugin sends
+the source to a [Kroki](https://kroki.io) server and saves the SVG it gets back
+as the picture.
 
 - Supports all 32 Kroki types. Examples are Mermaid, PlantUML, Graphviz and D2.
-- **Draw diagrams on this page** renders every block that has no picture or an
-  outdated one, and leaves up-to-date pictures alone.
 - **Edit diagrams on this page** opens a panel with a source editor and a
   preview that updates 0.8 seconds after you stop typing.
-- Keeps your source as plain code-block lines, so the diagram stays readable,
-  searchable and editable without the plugin.
+- **Draw diagrams on this page** turns each code block that names a Kroki type
+  into a picture line, then deletes the block. It also redraws a picture whose
+  source changed.
+- One line per diagram. The source does not show on the page and is not found
+  by page search.
 - Asks once per server before it sends anything. A Kroki server on your own
   machine needs no consent and keeps everything local.
 
@@ -76,7 +77,8 @@ credentials, a query or a fragment is refused.
 
 ## Write a diagram
 
-Add an unstyled code block. Put a Kroki type name on line 1 (case and
+In the panel, select **New diagram**, write the source and select **Save**. Or
+type an unstyled code block yourself. Put a Kroki type name on line 1 (case and
 surrounding spaces do not matter) and the diagram source below it:
 
 ```text
@@ -85,9 +87,13 @@ flowchart LR
   idea --> draft --> published
 ```
 
-Then run **Draw diagrams on this page**. The picture appears as a collapsed
-artifact line under the block. Expand it to see the picture; it stays expanded
-on that device.
+Then run **Draw diagrams on this page**. The plugin replaces the block with one
+collapsed picture line and keeps your source inside it. Expand the line to see
+the picture; it stays expanded on that device. To change the source later, open
+the panel: the page no longer holds it as text.
+
+Diagrams from version 0.1.0 (a code block plus a picture below it) convert the
+same way, and the picture stays as it is.
 
 Thymer turns pasted indentation into nested lines. Drawing restores them at two
 spaces per level, so the original indent width is lost.
@@ -110,7 +116,7 @@ helper, and a helper can be down. The public `diagramsnet` helper returned a
 
 | Command | What it does |
 | --- | --- |
-| `Draw diagrams on this page` | Draws every diagram block that has no picture or an outdated one. Failed blocks keep their old picture. |
+| `Draw diagrams on this page` | Converts each diagram code block into a picture line and deletes the block. Redraws a picture whose source changed. Failed diagrams keep their old picture. |
 | `Edit diagrams on this page` | Opens the diagram panel. |
 
 In the panel, pick a diagram from the list, edit its source and select
@@ -118,12 +124,16 @@ In the panel, pick a diagram from the list, edit its source and select
 **Auto-preview** redraws the preview 0.8 seconds after you stop typing, once
 consent is given.
 
-**Save** writes your text into the same block and updates its picture. The panel
+**Save** draws the picture first. If the drawing fails, nothing changes. Then it
+stores your source and replaces the picture in the same line. If the picture
+update fails after that, your source stays stored and the picture counts as
+outdated until the next **Draw**. **Save** needs consent for the server; if you
+have not given it, nothing is saved and your text stays in the editor. The panel
 stops and asks when:
 
-- the block changed on the page since you opened it: choose **Reload** or
-  **Overwrite**;
-- the block was deleted: choose **Create new** or **Cancel**;
+- the diagram changed on the page since you opened it (another panel or device):
+  choose **Reload** or **Overwrite**;
+- the diagram line was deleted: choose **Create new** or **Cancel**;
 - you switch diagram or start a new one with unsaved edits: choose **Discard**
   or **Stay**.
 
@@ -144,7 +154,7 @@ A server on `localhost` needs no consent.
 
 | Request | When | What it holds |
 | --- | --- | --- |
-| `POST <server>/<type>/svg` | You draw, preview or save | The diagram source below line 1 of the block, as plain text. No credentials and no other page content. |
+| `POST <server>/<type>/svg` | You draw, preview or save | The diagram source below line 1, as plain text. No credentials and no other page content. |
 
 As with any web request, the server also sees your IP address and the address of
 your Thymer workspace. The public `kroki.io` is a third-party service, so read
@@ -165,9 +175,13 @@ is not supported.
   and stops queueing new blocks after a 429 reply.
 - Pictures have a white background. Dark mode is not supported.
 - There is no math type. Use TikZ for a formula.
-- If you duplicate a block, run **Draw diagrams on this page** to give the copy
-  its own picture.
-- Only the open block changes on **Save**.
+- The source lives in a property of the picture line. Page search does not find
+  it, and you edit it only in the panel. Another plugin can read the property.
+- A duplicated picture line keeps its own copy of the source and works on its own.
+  If you duplicated a 0.1.0 pair, the copied picture stays a plain picture.
+- A page may hold code blocks that name a Kroki type. The panel does not list
+  them and shows a hint; **Draw diagrams on this page** converts them.
+- Only the open diagram changes on **Save**.
 
 ## Development
 

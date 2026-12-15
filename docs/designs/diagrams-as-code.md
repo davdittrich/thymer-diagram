@@ -1,8 +1,62 @@
 # Diagrams as code for Thymer
 
 * **Author:** davdittrich
-* **Status:** Draft
+* **Status:** Draft; version 0.2.0 changes the storage model (next section)
 * **Date:** 2026-12-14
+
+## Version 0.2.0: one line per diagram
+
+Version 0.2.0 replaces the pair "code block plus picture below it" with one
+artifact line per diagram. This section is the current model. The sections after
+it describe the 0.1.0 pair and still hold for the rendering, consent, size and
+Kroki rules; where they speak of the code block as the home of the source, this
+section wins.
+
+**Why:** a plugin cannot fold or hide a code block (the SDK has no fold call,
+and Thymer keeps fold state in browser storage, `research/tests/t13-nesting.txt`).
+An artifact line cannot hold child lines either. The source therefore lives in a
+property of the artifact line (`research/tests/t14-prop-size.txt`: byte-exact up
+to at least 4.75 MB, kept by `updateArtifact`, not shown in the page text).
+
+**Data:** the artifact line has `dg-code` (the full source, the Kroki type on
+line 1) and `dg-hash` (the SHA-256 of the normalized source; `null` while the
+picture is outdated. `test/app.mjs` confirms that the desktop SDK keeps the key
+with a `null` value). The title is the Kroki type. The line starts collapsed, as
+every new artifact line does. `dg-src` appears only during a conversion;
+adoption sets it to `null` after the block is gone, and a stale one is harmless because only existing
+code blocks are matched against it.
+
+**Draw** reads the page once and sorts the work:
+
+* a code block whose picture already holds `dg-code` is a retry of an
+  interrupted conversion: the block is deleted only while its text still equals
+  the stored `dg-code`. Newer text stays, and the artifact drops `dg-src`, so
+  the block becomes a new diagram on the next Draw;
+* a code block with a picture whose `dg-hash` matches its text is adopted
+  without a request or a consent prompt: the artifact gets `dg-code` and
+  `dg-hash`, then the block is deleted;
+* any other valid block is rendered, then adopted;
+* an artifact with `dg-code` and a `dg-hash` that differs from the hash of its
+  code is rendered again.
+
+Adoption writes the tags before it deletes anything. It reads the live block
+again before the write and before the delete, and stops with "block changed
+while drawing" when the text moved. A small window remains between the second
+read and the delete. The block delete removes its lines deepest-first and refuses
+to run when an artifact line sits inside the block.
+
+**Panel:** lists the artifacts that hold `dg-code`. Typed code blocks are not
+listed; a hint tells the user to run Draw. **Save** needs consent, renders first
+and changes nothing when the render fails. It then writes `dg-code` with a
+`null` `dg-hash`, replaces the picture and sets `dg-hash`. A failure after the code
+write leaves the user's code stored and the picture marked outdated, so the next
+Draw converges on the user's code. A conflict check compares the live `dg-code` with
+the text the panel opened; it runs inside the per-artifact save queue, so a Draw
+or another panel cannot slip a write in between.
+
+**Known limits:** the source is not found by page search and is edited only in
+the panel; another plugin can read the property; a duplicated 0.1.0 pair leaves
+one plain picture without `dg-code`.
 
 ## Overview
 
@@ -588,7 +642,7 @@ dependencies.
   count as failed.
   Emits one `ui.addToaster({ title: 'Diagrams as Code', message, dismissible:
   true })` at the end (including on 0-diagram pages) with `message` `"Drawn: N,
-  unchanged: M, failed: K"`, appending `"; W warnings"` if `W > 0` and
+  converted: C, unchanged: M, failed: K"` (0.2.0 adds `converted`), appending `"; W warnings"` if `W > 0` and
   `"\nFirst error: <msg>"` if `K > 0`.
 
   Failed blocks keep their old picture and `dg-hash` when rendering fails.

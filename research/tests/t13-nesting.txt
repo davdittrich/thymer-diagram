@@ -1,0 +1,5 @@
+Thymer desktop 1.0.20, scratch page in Notes (trashed after), 2026-12-15. Probe: t13-nesting.mjs.
+A artifact as parent of a code block: createLineItem(artifact, null, 'block') returned null. Not possible.
+B title text line with artifact and code block as children: created. Both draw expanded under the title; the artifact line is folded (listitem-folded), the code block shows its lines.
+C artifact as child of the code block: created. One grey block holds the folded artifact line and then the code lines, all visible.
+Fold state of lines is not a line property: props stayed {language} / {fileguid,filename,filesize}. The app keeps it in browser localStorage (keys folded_items, aux-collapsed:...), so a plugin cannot fold the source by default through the SDK.

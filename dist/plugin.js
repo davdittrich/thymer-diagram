@@ -258,103 +258,38 @@ ${detail}` : ""}`);
     return matches.find((item) => item.parent_guid === block.parent_guid) ?? matches[0];
   }
   __name(picture, "picture");
-  async function appendLines(record, block, prev, lines, created) {
-    for (const line of lines) {
-      const child = await record.createLineItem(block, prev, "text", [{ type: "text", text: line }], null);
-      if (!child) throw new Error("could not write a block line");
-      created.push(child);
-      prev = child;
-    }
-  }
-  __name(appendLines, "appendLines");
-  async function createBlock(record, text) {
-    const block = await record.createLineItem(null, null, "block", null, null);
-    if (!block) throw new Error("could not create the code block");
-    const created = [];
-    try {
-      await block.setHighlightLanguage("plaintext");
-      await appendLines(record, block, null, normalize(text).split("\n"), created);
-    } catch (err) {
-      for (const child of [...created].reverse()) await child.delete().catch(() => {
-      });
-      await block.delete().catch(() => {
-      });
-      throw err;
-    }
-    return block;
-  }
-  __name(createBlock, "createBlock");
-  async function writeBlock(record, block, text) {
-    const lines = normalize(text).split("\n");
+  var isCode = /* @__PURE__ */ __name((item) => item.type === "artifact" && typeof item.props?.["dg-code"] === "string", "isCode");
+  var diagramArtifacts = /* @__PURE__ */ __name((items) => items.filter(isCode), "diagramArtifacts");
+  async function removeBlock(block) {
     const { descendants } = await block.getTreeContext();
-    const children = block.children ?? [];
-    const flat = children.every((child) => child.type === "text" && !child.children?.length);
-    const reused = flat ? children.slice(0, lines.length) : [];
-    const old = flat ? children.slice(lines.length) : descendants;
-    const before = [];
-    const created = [];
-    const undo = /* @__PURE__ */ __name(async () => {
-      for (const [i, segments] of before.entries()) await reused[i].setSegments(segments).catch(() => {
-      });
-      for (const child of [...created].reverse()) await child.delete().catch(() => {
-      });
-    }, "undo");
-    try {
-      for (const [i, child] of reused.entries()) {
-        before.push(child.segments);
-        const ok = await child.setSegments([{ type: "text", text: lines[i] }]);
-        if (!ok) throw new Error("could not update a block line");
-      }
-      await appendLines(record, block, children.at(-1) ?? null, lines.slice(reused.length), created);
-    } catch (err) {
-      await undo();
-      throw err;
-    }
-    let deleted = 0;
-    try {
-      for (const item of [...old].reverse()) {
-        const ok = await item.delete();
-        if (!ok) throw new Error("could not delete old block content");
-        deleted += 1;
-      }
-    } catch (err) {
-      if (deleted === 0) await undo();
-      throw err;
+    const kept = descendants.find((item) => item.type === "artifact");
+    if (kept) throw new Error(`block holds an artifact (${kept.guid}); nothing deleted`);
+    for (const item of [...descendants].reverse().concat(block)) {
+      if (!await item.delete()) throw new Error("could not delete block content");
     }
   }
-  __name(writeBlock, "writeBlock");
-  var saves = /* @__PURE__ */ new Map();
-  function savePicture(record, block, type, html, hash2) {
-    const previous = saves.get(block.guid) ?? Promise.resolve();
-    const run = previous.then(() => writePicture(record, block, type, html, hash2));
+  __name(removeBlock, "removeBlock");
+  var queues = /* @__PURE__ */ new Map();
+  function enqueue(key, job) {
+    const run = (queues.get(key) ?? Promise.resolve()).then(job);
     const tail = run.catch(() => {
     });
-    saves.set(block.guid, tail);
+    queues.set(key, tail);
     tail.then(() => {
-      if (saves.get(block.guid) === tail) saves.delete(block.guid);
+      if (queues.get(key) === tail) queues.delete(key);
     });
     return run;
   }
-  __name(savePicture, "savePicture");
-  async function writePicture(record, block, type, html, hash2) {
-    const existing = picture(await record.getLineItems(false), block);
-    if (existing) {
-      const tag = /* @__PURE__ */ __name(async (value) => {
-        const ok = await existing.setMetaProperties({ "dg-src": block.guid, "dg-hash": value });
-        if (!ok) throw new Error("could not set artifact properties");
-      }, "tag");
-      await tag(null);
-      const updated = await existing.updateArtifact({ html, title: type });
-      if (!updated) throw new Error("could not update the artifact");
-      await tag(hash2);
-      return existing;
-    }
-    const parent = block.parent_guid && block.parent_guid !== record.guid ? await block.getParent() : null;
-    const created = await record.createArtifact(parent === record ? null : parent, block, { title: type, html });
+  __name(enqueue, "enqueue");
+  async function setProps(item, props) {
+    if (!await item.setMetaProperties(props)) throw new Error("could not set artifact properties");
+  }
+  __name(setProps, "setProps");
+  async function createTagged(record, parent, after, content, props) {
+    const created = await record.createArtifact(parent, after, content);
     if (!created) throw new Error("could not create the artifact");
     try {
-      const ok = await created.setMetaProperties({ "dg-src": block.guid, "dg-hash": hash2 });
-      if (!ok) throw new Error("could not set artifact properties");
+      await setProps(created, props);
     } catch (err) {
       await created.delete().catch(() => {
       });
@@ -362,7 +297,71 @@ ${detail}` : ""}`);
     }
     return created;
   }
-  __name(writePicture, "writePicture");
+  __name(createTagged, "createTagged");
+  function saveDiagram(record, artifact, type, html, code, hash2, { expect } = {}) {
+    const save = /* @__PURE__ */ __name(async () => {
+      if (!artifact) return createTagged(record, null, null, { title: type, html }, { "dg-code": code, "dg-hash": hash2 });
+      if (typeof expect === "string") {
+        const live = (await record.getLineItems(false)).find((item) => item.guid === artifact.guid);
+        if (live?.props?.["dg-code"] !== expect) {
+          throw Object.assign(new Error("diagram changed while drawing"), { conflict: true });
+        }
+      }
+      await setProps(artifact, { "dg-code": code, "dg-hash": null });
+      if (!await artifact.updateArtifact({ html, title: type })) throw new Error("could not update the artifact");
+      await setProps(artifact, { "dg-hash": hash2 });
+      return artifact;
+    }, "save");
+    return artifact ? enqueue(artifact.guid, save) : save();
+  }
+  __name(saveDiagram, "saveDiagram");
+  function adopt(record, block, existing, type, html, code, sourceHash) {
+    const liveBlock = /* @__PURE__ */ __name(async () => {
+      const live = (await record.getLineItems(false)).find((item) => item.guid === block.guid);
+      if (live) await live.getTreeContext();
+      return live;
+    }, "liveBlock");
+    const unchanged = /* @__PURE__ */ __name(async (live) => {
+      const { text } = linesFromBlock(live);
+      return text !== null && await hash(text) === sourceHash;
+    }, "unchanged");
+    const run = /* @__PURE__ */ __name(async () => {
+      const live = await liveBlock();
+      if (!live) return existing;
+      if (isCode(existing ?? {})) {
+        const { text } = linesFromBlock(live);
+        if (text !== null && await hash(text) === await hash(existing.props["dg-code"])) {
+          await removeBlock(live);
+          await setProps(existing, { "dg-src": null }).catch(() => {
+          });
+        } else {
+          await setProps(existing, { "dg-src": null });
+        }
+        return existing;
+      }
+      if (!await unchanged(live)) throw new Error("block changed while drawing");
+      const tags = { "dg-code": code, "dg-hash": sourceHash, "dg-src": block.guid };
+      let artifact = existing;
+      if (existing && html) {
+        await setProps(existing, { ...tags, "dg-hash": null });
+        if (!await existing.updateArtifact({ html, title: type })) throw new Error("could not update the artifact");
+        await setProps(existing, { "dg-hash": sourceHash });
+      } else if (existing) {
+        await setProps(existing, tags);
+      } else {
+        const parent = block.parent_guid && block.parent_guid !== record.guid ? await block.getParent() : null;
+        artifact = await createTagged(record, parent === record ? null : parent, block, { title: type, html }, tags);
+      }
+      const again = await liveBlock();
+      if (again && !await unchanged(again)) throw new Error("block changed while drawing");
+      if (again) await removeBlock(again);
+      await setProps(artifact, { "dg-src": null }).catch(() => {
+      });
+      return artifact;
+    }, "run");
+    return enqueue(existing?.guid ?? block.guid, run);
+  }
+  __name(adopt, "adopt");
 
   // src/draw.js
   var CONCURRENCY = 3;
@@ -378,13 +377,25 @@ ${detail}` : ""}`);
     }
     const items = await record.getLineItems(false);
     const blocks = await diagrams(record, items);
-    const jobs = [];
+    const direct = [];
+    const renders = [];
+    const claimed = /* @__PURE__ */ new Set();
     let unchanged = 0;
     let failed = 0;
     let warnings = 0;
     let firstError = null;
+    const fail = /* @__PURE__ */ __name((err) => {
+      failed += 1;
+      firstError ??= err.message;
+    }, "fail");
     for (const block of blocks) {
       try {
+        const pic = picture(items, block);
+        if (pic && typeof pic.props?.["dg-code"] === "string") {
+          claimed.add(pic.guid);
+          direct.push({ block, pic });
+          continue;
+        }
         const { text, error } = linesFromBlock(block);
         if (error) throw new Error(error);
         const parsed = parse(text);
@@ -393,21 +404,43 @@ ${detail}` : ""}`);
           continue;
         }
         const sourceHash = await hash(text);
-        if (picture(items, block)?.props?.["dg-hash"] === sourceHash) {
+        const job = { block, pic, type: parsed.type, body: parsed.body, code: text, hash: sourceHash };
+        if (pic?.props?.["dg-hash"] === sourceHash) direct.push(job);
+        else renders.push(job);
+      } catch (err) {
+        fail(err);
+      }
+    }
+    for (const artifact of diagramArtifacts(items)) {
+      if (claimed.has(artifact.guid)) continue;
+      try {
+        const code = artifact.props["dg-code"];
+        const sourceHash = await hash(code);
+        if (artifact.props["dg-hash"] === sourceHash) {
           unchanged += 1;
           continue;
         }
-        jobs.push({ block, type: parsed.type, body: parsed.body, hash: sourceHash });
+        const parsed = parse(code);
+        if (!parsed) throw new Error("A diagram has no type line or no body");
+        renders.push({ artifact, type: parsed.type, body: parsed.body, code, hash: sourceHash });
       } catch (err) {
-        failed += 1;
-        firstError ??= err.message;
+        fail(err);
       }
     }
-    if (jobs.length > 0 && !isLoopbackUrl(base)) {
+    if (renders.length > 0 && !isLoopbackUrl(base)) {
       const consented = await consentFn(base.origin);
       if (!consented) {
         ui.addToaster({ title: TOAST_TITLE, message: "Cancelled: consent declined.", dismissible: true });
         return;
+      }
+    }
+    let converted = 0;
+    for (const { block, pic, type, code, hash: sourceHash } of direct) {
+      try {
+        await adopt(record, block, pic, type, null, code, sourceHash);
+        converted += 1;
+      } catch (err) {
+        fail(err);
       }
     }
     let drawn = 0;
@@ -428,26 +461,34 @@ ${detail}` : ""}`);
         const svg = await renderOnce(job);
         const size = sizedArtifact(svg);
         if (size.overLimit) throw new Error(pictureLimitMessage(size.bytes));
-        await savePicture(record, job.block, job.type, size.html, job.hash);
+        if (job.block) {
+          await adopt(record, job.block, job.pic, job.type, size.html, job.code, job.hash);
+          converted += 1;
+        } else {
+          await saveDiagram(record, job.artifact, job.type, size.html, job.code, job.hash, { expect: job.code });
+          drawn += 1;
+        }
         if (size.warn) warnings += 1;
-        drawn += 1;
       } catch (err) {
-        failed += 1;
-        firstError ??= err.message;
+        if (err.conflict) {
+          unchanged += 1;
+          return;
+        }
+        fail(err);
         if (err.status === 429) halted = true;
       }
     }, "runJob");
     const worker = /* @__PURE__ */ __name(async () => {
       while (!halted) {
         const i = next;
-        if (i >= jobs.length) return;
+        if (i >= renders.length) return;
         next += 1;
-        await runJob(jobs[i]);
+        await runJob(renders[i]);
       }
     }, "worker");
     await Promise.all(Array.from({ length: CONCURRENCY }, worker));
-    failed += Math.max(0, jobs.length - next);
-    let message = `Drawn: ${drawn}, unchanged: ${unchanged}, failed: ${failed}`;
+    failed += Math.max(0, renders.length - next);
+    let message = `Drawn: ${drawn}, converted: ${converted}, unchanged: ${unchanged}, failed: ${failed}`;
     if (warnings > 0) message += `; ${warnings} warnings`;
     if (failed > 0) message += `
 First error: ${firstError}`;
@@ -534,17 +575,18 @@ First error: ${firstError}`;
     root.replaceChildren(statusEl, consentBanner, promptBar, errorEl, panelDiv);
     let record = state.activeRecord;
     const krokiUrl = state.krokiUrl;
-    let blocks = [];
+    let artifacts = [];
     let currentIndex = -1;
-    let currentBlock = null;
+    let currentArtifact = null;
     let loadedText = "";
-    let openHash = null;
+    let openText = null;
     let cache = null;
     let inflight = null;
     let debounceTimer = null;
     let saving = false;
     let view = 0;
     let loading = false;
+    let loadFailed = false;
     const dirty = /* @__PURE__ */ __name(() => record !== null && textarea.value !== loadedText, "dirty");
     let serverError = "";
     let previewError = false;
@@ -606,13 +648,13 @@ First error: ${firstError}`;
     }, "setEditingEnabled");
     const otherPanelRecord = /* @__PURE__ */ __name(() => state.ui.getPanels?.().find((p) => p !== panel && p.getActiveRecord() !== null)?.getActiveRecord() ?? null, "otherPanelRecord");
     const updateSwitchState = /* @__PURE__ */ __name(() => {
-      switchBtn.disabled = saving || loading || dirty() || !otherPanelRecord();
+      switchBtn.disabled = saving || loading || dirty() || !(otherPanelRecord() || loadFailed);
     }, "updateSwitchState");
     const setSaving = /* @__PURE__ */ __name((on) => {
       saving = on;
       saveBtn.disabled = on;
       newBtn.disabled = on;
-      select.disabled = on || blocks.length === 0;
+      select.disabled = on || artifacts.length === 0;
       updateSwitchState();
     }, "setSaving");
     const abortInflight = /* @__PURE__ */ __name(() => {
@@ -659,6 +701,8 @@ First error: ${firstError}`;
       }
     }
     __name(doRender, "doRender");
+    const findLive = /* @__PURE__ */ __name(async (guid) => diagramArtifacts(await record.getLineItems(false)).find((item) => item.guid === guid), "findLive");
+    const typeOf = /* @__PURE__ */ __name((code) => code.split("\n", 1)[0].trim().toLowerCase(), "typeOf");
     async function loadIndex(index) {
       const mine = ++view;
       abortInflight();
@@ -668,28 +712,32 @@ First error: ${firstError}`;
       clearPreview();
       currentIndex = index;
       select.value = String(index);
-      currentBlock = blocks[index] ?? null;
+      if (index >= 0) currentArtifact = artifacts[index] ?? null;
       setEditingEnabled(false);
-      await currentBlock?.getTreeContext().catch(() => {
-      });
+      let live;
+      let failure = "";
+      try {
+        live = currentArtifact && await findLive(currentArtifact.guid);
+      } catch (err) {
+        failure = err.message;
+      }
       if (view !== mine) return;
-      const { text, error } = linesFromBlock(currentBlock);
-      if (error) {
+      if (!live) {
         textarea.value = "";
         loadedText = "";
-        openHash = null;
-        showError(error);
+        openText = null;
+        showError(failure || "The diagram was deleted on the page.");
         setEditingEnabled(false);
         newBtn.disabled = false;
         updateSwitchState();
         return;
       }
+      currentArtifact = live;
+      const text = live.props["dg-code"];
       clearError();
       textarea.value = text;
       loadedText = text;
-      const textHash = await hash(text);
-      if (view !== mine) return;
-      openHash = textHash;
+      openText = text;
       setEditingEnabled(true);
       updateSwitchState();
       if (autoBox.checked && granted()) await doRender();
@@ -702,29 +750,33 @@ First error: ${firstError}`;
       cache = null;
       promptBar.hidden = true;
       clearPreview();
-      currentBlock = null;
+      currentArtifact = null;
       currentIndex = -1;
       select.value = "";
       textarea.value = STARTER;
       loadedText = STARTER;
-      openHash = null;
+      openText = null;
       clearError();
       setEditingEnabled(true);
       updateSwitchState();
     }
     __name(enterAuthoring, "enterAuthoring");
-    async function listBlocks() {
-      blocks = await diagrams(record);
+    async function listDiagrams() {
+      const items = await record.getLineItems(false);
+      artifacts = diagramArtifacts(items);
+      const typed = (await diagrams(record, items)).length;
       select.replaceChildren();
-      blocks.forEach((block, i) => {
+      artifacts.forEach((item, i) => {
         const option = el("option");
         option.value = String(i);
-        option.textContent = `#${i + 1} ${firstLineText(block)}`;
+        option.textContent = `#${i + 1} ${typeOf(item.props["dg-code"])}`;
         select.appendChild(option);
       });
+      const hint = typed > 0 ? `Run Draw to convert ${typed} code block(s).` : "";
+      statusEl.textContent = [serverUrl?.origin, hint].filter(Boolean).join(" - ");
     }
-    __name(listBlocks, "listBlocks");
-    async function loadBlocks() {
+    __name(listDiagrams, "listDiagrams");
+    async function loadDiagrams() {
       view += 1;
       loading = true;
       setEditingEnabled(false);
@@ -732,15 +784,24 @@ First error: ${firstError}`;
       switchBtn.disabled = true;
       promptBar.hidden = true;
       try {
-        await listBlocks();
+        await listDiagrams();
       } catch (err) {
         loading = false;
+        loadFailed = true;
+        artifacts = [];
+        currentArtifact = null;
+        select.replaceChildren();
+        textarea.value = "";
+        loadedText = "";
+        openText = null;
+        clearPreview();
         showError(err.message);
         updateSwitchState();
         return;
       }
       loading = false;
-      const usable = blocks.length > 0;
+      loadFailed = false;
+      const usable = artifacts.length > 0;
       select.disabled = !usable;
       if (usable) {
         await loadIndex(0);
@@ -749,7 +810,7 @@ First error: ${firstError}`;
       }
       updateSwitchState();
     }
-    __name(loadBlocks, "loadBlocks");
+    __name(loadDiagrams, "loadDiagrams");
     async function doSave(overwrite = false) {
       if (saving) return;
       promptBar.hidden = true;
@@ -769,23 +830,24 @@ First error: ${firstError}`;
       }
     }
     __name(doSave, "doSave");
-    const findLive = /* @__PURE__ */ __name(async (guid) => {
-      const found = (await record.getLineItems(false)).find((item) => item.guid === guid);
-      await found?.getTreeContext();
-      return found;
-    }, "findLive");
     async function writeAndDraw(text, parsed, overwrite) {
-      const sourceHash = await hash(text);
-      let block = currentBlock;
-      if (block) {
-        const liveBlock = await findLive(block.guid);
-        if (!liveBlock) {
+      clearError();
+      if (!granted()) {
+        askAgain();
+        return;
+      }
+      let live = null;
+      if (currentArtifact) {
+        live = await findLive(currentArtifact.guid);
+        if (!live) {
           showPrompt(
-            "The diagram block was deleted on the page.",
+            "The diagram was deleted on the page.",
             "Create new",
             "Cancel",
             () => {
-              currentBlock = null;
+              currentArtifact = null;
+              currentIndex = -1;
+              select.value = "";
               doSave();
             },
             () => {
@@ -793,47 +855,8 @@ First error: ${firstError}`;
           );
           return;
         }
-        const { text: liveText, error } = linesFromBlock(liveBlock);
-        const liveHash = error ? `error:${error}` : await hash(liveText);
-        if (!overwrite && openHash !== null && liveHash !== openHash) {
-          showPrompt(
-            "The block changed outside the panel.",
-            "Reload",
-            "Overwrite",
-            () => loadIndex(currentIndex),
-            () => doSave(true)
-          );
-          return;
-        }
-        try {
-          await writeBlock(record, liveBlock, text);
-          openHash = sourceHash;
-          const option = select.children[currentIndex];
-          if (option) option.textContent = `#${currentIndex + 1} ${parsed.type}`;
-        } catch (err) {
-          showError(err.message);
-          return;
-        }
-      } else {
-        try {
-          block = await createBlock(record, text);
-          currentBlock = block;
-          openHash = sourceHash;
-          clearError();
-          await listBlocks();
-          currentIndex = blocks.findIndex((item) => item.guid === block.guid);
-          select.value = String(currentIndex);
-        } catch (err) {
-          showError(err.message);
-          return;
-        }
       }
-      loadedText = text;
-      clearError();
-      if (!granted()) {
-        askAgain();
-        return;
-      }
+      const sourceHash = await hash(text);
       let svg;
       if (cache?.hash === sourceHash) {
         svg = cache.svg;
@@ -850,17 +873,40 @@ First error: ${firstError}`;
         showError(`${pictureLimitMessage(size.bytes)}; the picture was not saved.`);
         return;
       }
+      let saved;
       try {
-        const live = await findLive(block.guid);
-        if (!live) return;
-        const current = linesFromBlock(live);
-        if (current.error || await hash(current.text) !== sourceHash) return;
-        await savePicture(record, block, parsed.type, size.html, sourceHash);
-        if (size.warn) showError(`Picture is over 512 KiB (${size.bytes} bytes) but was saved.`, true);
-        else clearError();
+        saved = await saveDiagram(record, live, parsed.type, size.html, text, sourceHash, overwrite ? {} : { expect: openText });
       } catch (err) {
+        if (err.conflict) {
+          showPrompt(
+            "The diagram changed outside the panel.",
+            "Reload",
+            "Overwrite",
+            () => loadIndex(currentIndex),
+            () => doSave(true)
+          );
+          return;
+        }
         showError(err.message);
+        const stored = live && await findLive(live.guid).catch(() => null);
+        if (stored?.props["dg-code"] === text) openText = text;
+        return;
       }
+      loadedText = text;
+      openText = text;
+      if (live) {
+        currentArtifact = live;
+        const option = select.children[currentIndex];
+        if (option) option.textContent = `#${currentIndex + 1} ${typeOf(text)}`;
+      } else {
+        currentArtifact = saved;
+        await listDiagrams();
+        currentIndex = artifacts.findIndex((item) => item.guid === saved.guid);
+        currentArtifact = artifacts[currentIndex] ?? saved;
+        select.value = String(currentIndex);
+      }
+      if (size.warn) showError(`Picture is over 512 KiB (${size.bytes} bytes) but was saved.`, true);
+      else clearError();
     }
     __name(writeAndDraw, "writeAndDraw");
     const guardUnsaved = /* @__PURE__ */ __name((action) => {
@@ -886,10 +932,10 @@ First error: ${firstError}`;
     });
     saveBtn.addEventListener("click", () => doSave());
     switchBtn.addEventListener("click", () => {
-      const target = otherPanelRecord();
+      const target = otherPanelRecord() ?? (loadFailed ? record : null);
       if (!target || dirty()) return;
       record = target;
-      loadBlocks();
+      loadDiagrams();
     });
     autoBox.addEventListener("change", () => {
       if (autoBox.checked && granted()) doRender();
@@ -932,7 +978,7 @@ First error: ${firstError}`;
       messageEl.textContent = `Send diagram text to ${origin}?`;
       consentBanner.hidden = hasConsent(origin, state.consentMemory);
     }
-    loadBlocks();
+    loadDiagrams();
   }
   __name(mountPanel, "mountPanel");
 

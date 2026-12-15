@@ -1,4 +1,4 @@
-import { TYPES, firstLineText, normalize } from './source.js';
+import { TYPES, firstLineText, linesFromBlock, hash } from './source.js';
 
 // Returns unstyled code blocks whose line 1 names a Kroki type, in tree order.
 export async function diagrams(record, items) {
@@ -31,110 +31,115 @@ export function picture(items, block) {
   return matches.find((item) => item.parent_guid === block.parent_guid) ?? matches[0];
 }
 
-// Appends one text child per line after prev; each created child goes into created.
-async function appendLines(record, block, prev, lines, created) {
-  for (const line of lines) {
-    const child = await record.createLineItem(block, prev, 'text', [{ type: 'text', text: line }], null);
-    if (!child) throw new Error('could not write a block line');
-    created.push(child);
-    prev = child;
-  }
-}
+const isCode = (item) => item.type === 'artifact' && typeof item.props?.['dg-code'] === 'string';
 
-export async function createBlock(record, text) {
-  const block = await record.createLineItem(null, null, 'block', null, null);
-  if (!block) throw new Error('could not create the code block');
-  const created = [];
-  try {
-    await block.setHighlightLanguage('plaintext'); // false only means highlighting is unset
-    await appendLines(record, block, null, normalize(text).split('\n'), created);
-  } catch (err) {
-    for (const child of [...created].reverse()) await child.delete().catch(() => {});
-    await block.delete().catch(() => {});
-    throw err;
-  }
-  return block;
-}
+// Artifacts that hold their own diagram source, in page order.
+export const diagramArtifacts = (items) => items.filter(isCode);
 
-export async function writeBlock(record, block, text) {
-  const lines = normalize(text).split('\n');
+// Deletes the descendants deepest-first (Thymer rejects deleting a parent with
+// children), then the block. An artifact inside is never deleted: it may be a diagram.
+export async function removeBlock(block) {
   const { descendants } = await block.getTreeContext();
-  const children = block.children ?? [];
-  // Flat text lines are rewritten in place; nested or non-text content is replaced.
-  const flat = children.every((child) => child.type === 'text' && !child.children?.length);
-  const reused = flat ? children.slice(0, lines.length) : [];
-  const old = flat ? children.slice(lines.length) : descendants;
-
-  // Write everything before deleting anything, so a failed write can be undone.
-  const before = [];
-  const created = [];
-  const undo = async () => {
-    for (const [i, segments] of before.entries()) await reused[i].setSegments(segments).catch(() => {});
-    for (const child of [...created].reverse()) await child.delete().catch(() => {});
-  };
-  try {
-    for (const [i, child] of reused.entries()) {
-      before.push(child.segments);
-      const ok = await child.setSegments([{ type: 'text', text: lines[i] }]);
-      if (!ok) throw new Error('could not update a block line');
-    }
-    await appendLines(record, block, children.at(-1) ?? null, lines.slice(reused.length), created);
-  } catch (err) {
-    await undo();
-    throw err;
-  }
-
-  // Deepest-first, because Thymer rejects deleting a parent with children.
-  let deleted = 0;
-  try {
-    for (const item of [...old].reverse()) {
-      const ok = await item.delete();
-      if (!ok) throw new Error('could not delete old block content');
-      deleted += 1;
-    }
-  } catch (err) {
-    // Once an old line is gone, the new text is the only whole copy: keep it.
-    if (deleted === 0) await undo();
-    throw err;
+  const kept = descendants.find((item) => item.type === 'artifact');
+  if (kept) throw new Error(`block holds an artifact (${kept.guid}); nothing deleted`);
+  for (const item of [...descendants].reverse().concat(block)) {
+    if (!(await item.delete())) throw new Error('could not delete block content');
   }
 }
 
-// One save per block at a time: a second call waits and then sees the first artifact.
-const saves = new Map();
+// One write sequence per artifact at a time (block guid only until the artifact exists).
+const queues = new Map();
 
-export function savePicture(record, block, type, html, hash) {
-  const previous = saves.get(block.guid) ?? Promise.resolve();
-  const run = previous.then(() => writePicture(record, block, type, html, hash));
+function enqueue(key, job) {
+  const run = (queues.get(key) ?? Promise.resolve()).then(job);
   const tail = run.catch(() => {}); // a failure must not block the next call
-  saves.set(block.guid, tail);
-  tail.then(() => { if (saves.get(block.guid) === tail) saves.delete(block.guid); });
+  queues.set(key, tail);
+  tail.then(() => { if (queues.get(key) === tail) queues.delete(key); });
   return run;
 }
 
-async function writePicture(record, block, type, html, hash) {
-  const existing = picture(await record.getLineItems(false), block);
-  if (existing) {
-    const tag = async (value) => {
-      const ok = await existing.setMetaProperties({ 'dg-src': block.guid, 'dg-hash': value });
-      if (!ok) throw new Error('could not set artifact properties');
-    };
-    await tag(null); // any failure below leaves the picture marked outdated
-    const updated = await existing.updateArtifact({ html, title: type });
-    if (!updated) throw new Error('could not update the artifact');
-    await tag(hash);
-    return existing;
-  }
-  const parent = block.parent_guid && block.parent_guid !== record.guid
-    ? await block.getParent()
-    : null;
-  const created = await record.createArtifact(parent === record ? null : parent, block, { title: type, html });
+async function setProps(item, props) {
+  if (!(await item.setMetaProperties(props))) throw new Error('could not set artifact properties');
+}
+
+// A new artifact without its tags would never be found again: delete it on failure.
+async function createTagged(record, parent, after, content, props) {
+  const created = await record.createArtifact(parent, after, content);
   if (!created) throw new Error('could not create the artifact');
   try {
-    const ok = await created.setMetaProperties({ 'dg-src': block.guid, 'dg-hash': hash });
-    if (!ok) throw new Error('could not set artifact properties');
+    await setProps(created, props);
   } catch (err) {
-    await created.delete().catch(() => {}); // untagged, it would never be found again
+    await created.delete().catch(() => {});
     throw err;
   }
   return created;
+}
+
+// Saves a v2 artifact: code first with a null hash, so any later failure leaves the
+// user's code stored and the picture marked outdated. expect (a string) turns a
+// changed live dg-code into an error with err.conflict = true.
+export function saveDiagram(record, artifact, type, html, code, hash, { expect } = {}) {
+  const save = async () => {
+    if (!artifact) return createTagged(record, null, null, { title: type, html }, { 'dg-code': code, 'dg-hash': hash });
+    if (typeof expect === 'string') {
+      const live = (await record.getLineItems(false)).find((item) => item.guid === artifact.guid);
+      if (live?.props?.['dg-code'] !== expect) {
+        throw Object.assign(new Error('diagram changed while drawing'), { conflict: true });
+      }
+    }
+    await setProps(artifact, { 'dg-code': code, 'dg-hash': null });
+    if (!(await artifact.updateArtifact({ html, title: type }))) throw new Error('could not update the artifact');
+    await setProps(artifact, { 'dg-hash': hash });
+    return artifact;
+  };
+  return artifact ? enqueue(artifact.guid, save) : save();
+}
+
+// Turns a typed block (or a 0.1.0 pair) into an artifact that holds the code, then removes the block.
+// html null keeps the existing picture. An artifact that already holds dg-code only gets the block removed.
+export function adopt(record, block, existing, type, html, code, sourceHash) {
+  const liveBlock = async () => {
+    const live = (await record.getLineItems(false)).find((item) => item.guid === block.guid);
+    if (live) await live.getTreeContext();
+    return live;
+  };
+  const unchanged = async (live) => {
+    const { text } = linesFromBlock(live);
+    return text !== null && (await hash(text)) === sourceHash;
+  };
+  const run = async () => {
+    const live = await liveBlock();
+    if (!live) return existing;
+    if (isCode(existing ?? {})) {
+      // Resume: remove the block only while it still holds what the artifact stored.
+      // Newer text (or a half deleted block) stays, and the artifact stops naming it.
+      const { text } = linesFromBlock(live);
+      if (text !== null && (await hash(text)) === (await hash(existing.props['dg-code']))) {
+        await removeBlock(live);
+        await setProps(existing, { 'dg-src': null }).catch(() => {}); // best effort, as after a fresh conversion
+      } else {
+        await setProps(existing, { 'dg-src': null });
+      }
+      return existing;
+    }
+    if (!(await unchanged(live))) throw new Error('block changed while drawing');
+    const tags = { 'dg-code': code, 'dg-hash': sourceHash, 'dg-src': block.guid };
+    let artifact = existing;
+    if (existing && html) {
+      await setProps(existing, { ...tags, 'dg-hash': null });
+      if (!(await existing.updateArtifact({ html, title: type }))) throw new Error('could not update the artifact');
+      await setProps(existing, { 'dg-hash': sourceHash });
+    } else if (existing) {
+      await setProps(existing, tags);
+    } else {
+      const parent = block.parent_guid && block.parent_guid !== record.guid ? await block.getParent() : null;
+      artifact = await createTagged(record, parent === record ? null : parent, block, { title: type, html }, tags);
+    }
+    const again = await liveBlock(); // the user may have typed while the artifact was written
+    if (again && !(await unchanged(again))) throw new Error('block changed while drawing');
+    if (again) await removeBlock(again);
+    await setProps(artifact, { 'dg-src': null }).catch(() => {}); // best effort: a stale dg-src is harmless
+    return artifact;
+  };
+  return enqueue(existing?.guid ?? block.guid, run);
 }

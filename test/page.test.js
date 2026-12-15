@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { diagrams, picture, createBlock, writeBlock, savePicture } from '../src/page.js';
+import { diagrams, picture, diagramArtifacts, removeBlock, saveDiagram, adopt } from '../src/page.js';
+import { hash } from '../src/source.js';
 import { makeRecord, makeItem, makeBlock, textSegs } from './fake-thymer.js';
-
 function mermaidBlock(record, { guid = 'blk1', parent_guid = null } = {}) {
   return makeItem(guid, 'block', {
     segments: [], parent_guid, record,
@@ -62,260 +62,419 @@ test('picture() matches dg-src and prefers the same parent_guid', () => {
   assert.equal(picture([other], block), undefined);
 });
 
-test('createBlock() inserts a plaintext block at the top with one text child per line', async () => {
-  const record = makeRecord();
-  record.items.push(makeItem('existing', 'text', { segments: textSegs('old'), record }));
-  const block = await createBlock(record, 'mermaid\n\tgraph TD\n  A --> B');
-  assert.equal(record.items[0], block);
-  assert.deepEqual(record.calls.highlights, [{ guid: block.guid, lang: 'plaintext' }]);
-  const children = record.items.filter((i) => i.parent_guid === block.guid);
-  assert.deepEqual(children.map((c) => c.segments[0].text), ['mermaid', '  graph TD', '  A --> B']);
+test('diagramArtifacts() keeps artifacts with a string dg-code, in page order', () => {
+  const art = (guid, props, type = 'artifact') => ({ guid, type, props });
+  const items = [
+    art('a', { 'dg-code': 'x' }),
+    art('legacy', { 'dg-src': 'b', 'dg-hash': 'h' }),
+    art('empty', { 'dg-code': '' }),
+    art('nullcode', { 'dg-code': null }),
+    art('text', { 'dg-code': 'x' }, 'text'),
+    art('bare', null),
+    art('z', { 'dg-code': 'y' }),
+  ];
+  assert.deepEqual(diagramArtifacts(items).map((i) => i.guid), ['a', 'empty', 'z']);
 });
 
-test('createBlock() throws when a line cannot be created', async () => {
+test('removeBlock() deletes descendants deepest-first, then the block', async () => {
   const record = makeRecord();
-  record.failCreateAt = 2; // block ok, first text child fails
-  await assert.rejects(createBlock(record, 'mermaid\nx'), /could not/);
+  const block = makeBlock(record, ['mermaid', 'a', 'b']);
+  record.items.push(makeItem('deep', 'text', { segments: textSegs('c'), parent_guid: `${block.guid}-l1`, record }));
+
+  await removeBlock(block);
+  assert.deepEqual(record.calls.deletes, ['blk1-l2', 'deep', 'blk1-l1', 'blk1-l0', block.guid]);
+  assert.equal(record.items.length, 0);
 });
 
-test('createBlock() leaves no partial block when a line fails', async () => {
+test('removeBlock() throws when a delete returns false and stops there', async () => {
   const record = makeRecord();
-  record.failCreateAt = 2; // block ok, first text child fails
-  await assert.rejects(createBlock(record, 'mermaid\nx'), /could not/);
-  assert.equal(record.items.length, 0, 'partial block and its lines removed');
+  const block = makeBlock(record, ['mermaid', 'a']);
+  record.failDeleteAt = 2;
+
+  await assert.rejects(removeBlock(block), /could not delete/);
+  assert.deepEqual(record.calls.deletes, ['blk1-l1', 'blk1-l0']);
+  assert.ok(record.items.includes(block), 'the block stays');
 });
 
-test('writeBlock() reuses flat lines with setSegments, appends, and deletes surplus', async () => {
+test('removeBlock() refuses a block with an artifact descendant and deletes nothing', async () => {
   const record = makeRecord();
-  const block = mermaidBlock(record);
-  const l1 = makeItem('l1', 'text', { segments: textSegs('mermaid'), parent_guid: block.guid, record });
-  const l2 = makeItem('l2', 'text', { segments: textSegs('old body'), parent_guid: block.guid, record });
-  const l3 = makeItem('l3', 'text', { segments: textSegs('surplus'), parent_guid: block.guid, record });
-  block.children = [l1, l2, l3];
-  record.items.push(block, l1, l2, l3);
+  const block = makeBlock(record, ['mermaid', 'a']);
+  record.items.push(makeItem('artKid', 'artifact', { props: { 'dg-code': 'x' }, parent_guid: block.guid, record }));
 
-  await writeBlock(record, block, 'mermaid\nnew one');
-
-  assert.deepEqual(record.calls.setSegments.map((c) => c.segs[0].text), ['mermaid', 'new one']);
-  assert.deepEqual(record.calls.deletes, ['l3'], 'surplus line deleted');
-  let lines = record.items.filter((i) => i.parent_guid === block.guid);
-  assert.deepEqual(lines.map((l) => l.segments[0].text), ['mermaid', 'new one']);
-
-  // A longer text reuses the two existing lines and appends the rest.
-  await writeBlock(record, block, 'mermaid\none\ntwo\nthree');
-  assert.deepEqual(record.calls.setSegments.slice(2).map((c) => c.segs[0].text), ['mermaid', 'one']);
-  lines = record.items.filter((i) => i.parent_guid === block.guid);
-  assert.deepEqual(lines.map((l) => l.segments[0].text), ['mermaid', 'one', 'two', 'three']);
+  await assert.rejects(removeBlock(block), /artKid/);
+  assert.deepEqual(record.calls.deletes, []);
+  assert.equal(record.items.length, 4);
 });
 
-test('writeBlock() throws when setSegments fails', async () => {
-  const record = makeRecord();
-  const block = mermaidBlock(record);
-  const l1 = makeItem('l1', 'text', { segments: textSegs('mermaid'), parent_guid: block.guid, record });
-  block.children = [l1];
-  record.items.push(block, l1);
-  record.failSetSegments = true;
-  await assert.rejects(writeBlock(record, block, 'dot\nx'), /could not update/);
-});
-
-test('writeBlock() replaces nested content deepest-first', async () => {
-  const record = makeRecord();
-  const block = mermaidBlock(record);
-  const l1 = makeItem('l1', 'text', { segments: textSegs('mermaid'), parent_guid: block.guid, record });
-  const grandchild = makeItem('gc', 'text', { segments: textSegs('nested'), parent_guid: 'l1', record });
-  block.children = [l1];
-  l1.children = [grandchild];
-  record.items.push(block, l1, grandchild);
-
-  await writeBlock(record, block, 'mermaid\nflat now');
-
-  assert.deepEqual(record.calls.deletes.slice(-2), ['gc', 'l1'], 'descendants deleted deepest-first');
-  const lines = record.items.filter((i) => i.parent_guid === block.guid);
-  assert.deepEqual(lines.map((l) => l.segments[0].text), ['mermaid', 'flat now']);
-});
-
-function flatBlock(record, texts) {
-  const block = mermaidBlock(record);
-  block.children = texts.map((text, i) => makeItem(`l${i}`, 'text', { segments: textSegs(text), parent_guid: block.guid, record }));
-  record.items.push(block, ...block.children);
-  return block;
+function v2(record, { guid = 'art1', code = 'old', hashValue = 'oldhash', extra = {} } = {}) {
+  const art = makeItem(guid, 'artifact', { props: { 'dg-code': code, 'dg-hash': hashValue, ...extra }, parent_guid: null, record });
+  record.items.push(art);
+  return art;
 }
 
-const lineTexts = (record, block) => record.items
-  .filter((i) => i.parent_guid === block.guid)
-  .map((l) => l.segments[0].text);
-
-test('writeBlock() restores flat lines when a later setSegments fails', async () => {
+test('saveDiagram() writes code with a null hash, then the picture, then the hash', async () => {
   const record = makeRecord();
-  const block = flatBlock(record, ['mermaid', 'old']);
-  block.children[1].setSegments = async () => false;
+  const art = v2(record);
 
-  await assert.rejects(writeBlock(record, block, 'dot\nnew'), /could not update/);
-  assert.deepEqual(lineTexts(record, block), ['mermaid', 'old']);
-});
-
-test('writeBlock() restores flat lines and removes new ones when an append fails', async () => {
-  const record = makeRecord();
-  const block = flatBlock(record, ['mermaid', 'old']);
-  record.failCreateAt = 2; // first appended line ok, second fails
-
-  await assert.rejects(writeBlock(record, block, 'dot\nnew\nthree\nfour'), /could not write/);
-  assert.deepEqual(lineTexts(record, block), ['mermaid', 'old']);
-});
-
-test('writeBlock() keeps the new lines when a later nested delete fails', async () => {
-  const record = makeRecord();
-  const block = flatBlock(record, ['mermaid']);
-  const [l1] = block.children;
-  const grandchild = makeItem('gc', 'text', { segments: textSegs('nested'), parent_guid: l1.guid, record });
-  l1.children = [grandchild];
-  record.items.push(grandchild);
-  l1.delete = async () => false; // the grandchild is already gone when this fails
-
-  await assert.rejects(writeBlock(record, block, 'dot\nnew'), /could not delete/);
-  assert.deepEqual(lineTexts(record, block), ['mermaid', 'dot', 'new']);
-});
-
-test('writeBlock() rolls back created lines when the first delete fails', async () => {
-  const record = makeRecord();
-  const block = mermaidBlock(record);
-  const l1 = makeItem('l1', 'text', { segments: textSegs('mermaid'), parent_guid: block.guid, record });
-  const nested = makeItem('n', 'task', { segments: textSegs('x'), parent_guid: block.guid, record });
-  block.children = [l1, nested];
-  record.items.push(block, l1, nested);
-  nested.delete = async () => false; // the old nested line refuses to delete
-
-  await assert.rejects(writeBlock(record, block, 'mermaid\nnew'), /could not delete/);
-  const created = record.items.filter((i) => i.parent_guid === block.guid && i.segments[0]?.text === 'new');
-  assert.equal(created.length, 0, 'created line rolled back');
-});
-
-test('savePicture() updates an existing artifact and its meta properties', async () => {
-  const record = makeRecord();
-  const block = mermaidBlock(record);
-  const art = makeItem('art1', 'artifact', { props: { 'dg-src': 'blk1', 'dg-hash': 'old' }, parent_guid: null, record });
-  record.items.push(block, art);
-
-  const result = await savePicture(record, block, 'mermaid', '<img>', 'newhash');
+  const result = await saveDiagram(record, art, 'dot', '<img>', 'new code', 'newhash');
   assert.equal(result, art);
-  assert.deepEqual(record.calls.updates, [{ guid: 'art1', html: '<img>', title: 'mermaid' }]);
-  assert.deepEqual(art.props, { 'dg-src': 'blk1', 'dg-hash': 'newhash' });
+  assert.deepEqual(record.calls.metas.map((m) => m.props), [
+    { 'dg-code': 'new code', 'dg-hash': null },
+    { 'dg-hash': 'newhash' },
+  ]);
+  assert.deepEqual(record.calls.updates, [{ guid: 'art1', html: '<img>', title: 'dot' }]);
+  assert.deepEqual(art.props, { 'dg-code': 'new code', 'dg-hash': 'newhash' });
+  assert.deepEqual(art.artifact, { html: '<img>', title: 'dot' });
 });
 
-test('savePicture() never leaves a new picture paired with the old hash', async () => {
+test('saveDiagram() failures leave the new code with a null hash, never the old code', async () => {
   const record = makeRecord();
-  const block = mermaidBlock(record);
-  const art = makeItem('art1', 'artifact', { props: { 'dg-src': 'blk1', 'dg-hash': 'old' }, parent_guid: null, record });
-  record.items.push(block, art);
+  const art = v2(record);
+  record.failMetaAt = 1;
+  await assert.rejects(saveDiagram(record, art, 'dot', '<img>', 'c1', 'h1'), /properties/);
+  assert.equal(record.calls.updates.length, 0, 'picture untouched when the first write fails');
+  assert.equal(art.props['dg-code'], 'old');
 
-  record.failMeta = true;
-  await assert.rejects(savePicture(record, block, 'dot', '<img>', 'h1'), /properties/);
-  assert.equal(record.calls.updates.length, 0, 'picture untouched when the hash cannot be cleared');
-
-  record.failMeta = false;
+  record.failMetaAt = 0;
   record.failUpdate = true;
-  await assert.rejects(savePicture(record, block, 'dot', '<img>', 'h2'), /update/);
+  await assert.rejects(saveDiagram(record, art, 'dot', '<img>', 'c2', 'h2'), /update/);
+  assert.deepEqual(art.props, { 'dg-code': 'c2', 'dg-hash': null }, 'the picture stays marked outdated');
+
+  record.failUpdate = false;
+  record.failMetaAt = record.calls.metas.length + 2; // the final hash write
+  await assert.rejects(saveDiagram(record, art, 'dot', '<img>', 'c3', 'h3'), /properties/);
+  assert.deepEqual(art.props, { 'dg-code': 'c3', 'dg-hash': null });
   assert.equal(art.props['dg-hash'], null);
 });
 
-test('savePicture() creates a top-level artifact after the block and tags it', async () => {
+test('saveDiagram() expect: a live dg-code that differs is a conflict and writes nothing', async () => {
   const record = makeRecord();
-  const block = mermaidBlock(record);
-  record.items.push(block);
+  const art = v2(record, { code: 'typed elsewhere' });
+  const stale = (await record.getLineItems(false)).find((i) => i.guid === 'art1');
 
-  const art = await savePicture(record, block, 'dot', '<img>', 'h1');
+  await assert.rejects(
+    saveDiagram(record, stale, 'dot', '<img>', 'mine', 'h', { expect: 'what I opened' }),
+    (err) => err.conflict === true,
+  );
+  assert.deepEqual(record.calls.metas, []);
+  assert.deepEqual(record.calls.updates, []);
+
+  const ok = await saveDiagram(record, stale, 'dot', '<img>', 'mine', 'h', { expect: 'typed elsewhere' });
+  assert.equal(ok, stale);
+  assert.equal(art.props['dg-code'], 'mine');
+});
+
+test('saveDiagram() expect reads the live item, not the snapshot it was given', async () => {
+  const record = makeRecord();
+  const art = v2(record, { code: 'A' });
+  const stale = (await record.getLineItems(false)).find((i) => i.guid === 'art1');
+  await art.setMetaProperties({ 'dg-code': 'B' });
+  assert.equal(stale.props['dg-code'], 'A', 'the snapshot is stale');
+
+  await assert.rejects(
+    saveDiagram(record, stale, 'dot', '<img>', 'C', 'h', { expect: 'A' }),
+    (err) => err.conflict === true,
+  );
+});
+
+test('saveDiagram() expect: a missing artifact conflicts', async () => {
+  const record = makeRecord();
+  const art = v2(record);
+  record.items.length = 0;
+  await assert.rejects(
+    saveDiagram(record, art, 'dot', '<img>', 'c', 'h', { expect: 'old' }),
+    (err) => err.conflict === true,
+  );
+});
+
+test('saveDiagram() without expect does not check the live code', async () => {
+  const record = makeRecord();
+  const art = v2(record, { code: 'anything' });
+  await saveDiagram(record, art, 'dot', '<img>', 'c', 'h');
+  assert.equal(art.props['dg-code'], 'c');
+});
+
+test('saveDiagram() creates a top-level artifact and sets code and hash', async () => {
+  const record = makeRecord();
+  const art = await saveDiagram(record, null, 'dot', '<img>', 'dot\na->b', 'h1');
   assert.equal(art.type, 'artifact');
+  assert.equal(art.parent_guid, null);
   assert.deepEqual(art.artifact, { title: 'dot', html: '<img>' });
-  assert.equal(record.items.indexOf(art), record.items.indexOf(block) + 1);
-  assert.deepEqual(art.props, { 'dg-src': block.guid, 'dg-hash': 'h1' });
+  assert.deepEqual(art.props, { 'dg-code': 'dot\na->b', 'dg-hash': 'h1' });
+  assert.deepEqual(record.calls.creates.map((c) => [c.parent, c.after]), [[null, null]]);
 });
 
-test('savePicture() passes the parent item for a nested block', async () => {
+test('saveDiagram() deletes a new artifact when setting properties fails or throws', async () => {
   const record = makeRecord();
-  const wrapper = mermaidBlock(record, { guid: 'wrap' }); // any line item works as parent
-  const block = mermaidBlock(record, { guid: 'blkN', parent_guid: 'wrap' });
-  record.items.push(wrapper, block);
-
-  const art = await savePicture(record, block, 'dot', '<img>', 'h');
-  assert.equal(art.parent_guid, 'wrap');
-  assert.equal(record.items.indexOf(art), record.items.indexOf(block) + 1,
-    'artifact sits directly after the nested block');
-
-  // A top-level block whose parent_guid names the record still gets a null parentItem.
-  const record2 = makeRecord();
-  const flat = mermaidBlock(record2, { guid: 'flat' });
-  flat.parent_guid = record2.guid;
-  record2.items.push(flat);
-  const art2 = await savePicture(record2, flat, 'dot', '<img>', 'h');
-  assert.equal(art2.parent_guid, null);
-});
-
-test('savePicture() deletes a new artifact when setting properties fails', async () => {
-  const record = makeRecord();
-  const block = mermaidBlock(record);
-  record.items.push(block);
   record.failMeta = true;
+  await assert.rejects(saveDiagram(record, null, 'dot', '<img>', 'c', 'h'), /properties/);
+  assert.equal(record.items.length, 0, 'nothing left behind');
 
-  await assert.rejects(savePicture(record, block, 'dot', '<img>', 'h'), /properties/);
-  assert.ok(record.calls.deletes.length >= 1, 'new artifact deleted after failed setMetaProperties');
-});
-
-test('savePicture() deletes a new artifact when tagging it throws, and keeps that error', async () => {
-  const record = makeRecord();
-  const block = mermaidBlock(record);
-  record.items.push(block);
-  const createArtifact = record.createArtifact;
+  const record2 = makeRecord();
+  const createArtifact = record2.createArtifact;
   let deletes = 0;
-  record.createArtifact = async (...args) => {
+  record2.createArtifact = async (...args) => {
     const art = await createArtifact(...args);
     art.setMetaProperties = async () => { throw new Error('tag failed'); };
     art.delete = async () => { deletes += 1; throw new Error('delete failed'); };
     return art;
   };
-
-  await assert.rejects(savePicture(record, block, 'dot', '<img>', 'h'), /tag failed/);
+  await assert.rejects(saveDiagram(record2, null, 'dot', '<img>', 'c', 'h'), /tag failed/);
   assert.equal(deletes, 1);
 });
 
-test('two concurrent savePicture() calls for one block leave one artifact', async () => {
+test('saveDiagram() fails when the artifact cannot be created', async () => {
   const record = makeRecord();
-  const block = mermaidBlock(record);
-  record.items.push(block);
-
-  await Promise.all([
-    savePicture(record, block, 'dot', '<img>', 'h1'),
-    savePicture(record, block, 'dot', '<img>', 'h2'),
-  ]);
-  const artifacts = record.items.filter((i) => i.type === 'artifact' && i.props?.['dg-src'] === block.guid);
-  assert.equal(artifacts.length, 1);
+  record.failCreateAt = 1;
+  await assert.rejects(saveDiagram(record, null, 'dot', '<img>', 'c', 'h'), /could not create/);
 });
 
-test('a failed savePicture() does not block the next call for the same block', async () => {
+test('saves for one artifact run one after the other, and a failure does not block the next', async () => {
   const record = makeRecord();
-  const block = mermaidBlock(record);
-  record.items.push(block);
+  const art = v2(record, { code: 'A' });
+  const first = saveDiagram(record, art, 'dot', '<1>', 'B', 'h1', { expect: 'A' });
+  const second = saveDiagram(record, art, 'dot', '<2>', 'C', 'h2', { expect: 'A' }); // sees B: conflict
+  const third = saveDiagram(record, art, 'dot', '<3>', 'D', 'h3', { expect: 'B' });
+  await first;
+  await assert.rejects(second, (err) => err.conflict === true);
+  await third;
+  assert.equal(art.props['dg-code'], 'D');
+  assert.deepEqual(record.calls.updates.map((u) => u.html), ['<1>', '<3>']);
+});
+
+const blockHash = (lines) => hash(lines.join('\n'));
+const sitsAfter = (record, a, b) => record.items.indexOf(a) === record.items.indexOf(b) + 1;
+
+test('adopt() creates the artifact beside the block, holds code before any delete, then removes the block', async () => {
+  const record = makeRecord();
+  const lines = ['mermaid', 'graph TD'];
+  const block = makeBlock(record, lines);
+  const seen = [];
+  const firstLine = record.items.find((i) => i.guid === 'blk1-l1');
+  const del = firstLine.delete;
+  firstLine.delete = async () => {
+    const art = record.items.find((i) => i.type === 'artifact');
+    seen.push({ ...art.props });
+    return del();
+  };
+
+  const art = await adopt(record, block, null, 'mermaid', '<img>', lines.join('\n'), await blockHash(lines));
+  assert.equal(art.type, 'artifact');
+  assert.deepEqual(seen, [{ 'dg-code': 'mermaid\ngraph TD', 'dg-hash': await blockHash(lines), 'dg-src': 'blk1' }]);
+  assert.deepEqual(art.artifact, { title: 'mermaid', html: '<img>' });
+  assert.deepEqual(record.items, [art], 'only the artifact is left');
+});
+
+test('adopt() puts the artifact after a nested block, and at top level for a record parent', async () => {
+  const record = makeRecord();
+  const wrapper = mermaidBlock(record, { guid: 'wrap' });
+  record.items.push(wrapper);
+  const block = makeBlock(record, ['dot', 'a->b'], { guid: 'nb', parent_guid: 'wrap' });
+  const art = await adopt(record, block, null, 'dot', '<img>', 'dot\na->b', await hash('dot\na->b'));
+  assert.equal(art.parent_guid, 'wrap');
+  assert.ok(sitsAfter(record, art, wrapper));
+
+  const record2 = makeRecord();
+  const flat = makeBlock(record2, ['dot', 'a->b'], { guid: 'flat' });
+  flat.parent_guid = record2.guid;
+  const art2 = await adopt(record2, flat, null, 'dot', '<img>', 'dot\na->b', await hash('dot\na->b'));
+  assert.equal(art2.parent_guid, null);
+});
+
+test('adopt() deletes nothing when the artifact cannot be written, and removes a new one', async () => {
+  const record = makeRecord();
+  const block = makeBlock(record, ['dot', 'a->b']);
   record.failMeta = true;
-  await assert.rejects(savePicture(record, block, 'dot', '<img>', 'h1'), /properties/);
 
-  record.failMeta = false;
-  const art = await savePicture(record, block, 'dot', '<img>', 'h2');
-  assert.equal(art.props['dg-hash'], 'h2');
+  await assert.rejects(adopt(record, block, null, 'dot', '<img>', 'dot\na->b', await hash('dot\na->b')), /properties/);
+  assert.ok(record.items.includes(block));
+  assert.equal(record.items.filter((i) => i.type === 'artifact').length, 0);
+  assert.equal(record.calls.deletes.length, 1, 'only the new artifact was deleted');
 });
 
-test('savePicture() throws when updating an existing artifact fails', async () => {
+test('adopt() converts a legacy picture in place: new picture, code and hash before the block goes', async () => {
   const record = makeRecord();
-  const block = mermaidBlock(record);
-  const art = makeItem('art1', 'artifact', { props: { 'dg-src': block.guid }, parent_guid: null, record });
-  record.items.push(block, art);
-  record.failUpdate = true;
+  const block = makeBlock(record, ['dot', 'a->b']);
+  const legacy = makeItem('old', 'artifact', { props: { 'dg-src': 'blk1', 'dg-hash': 'stale' }, parent_guid: null, record });
+  record.items.push(legacy);
+  const h = await hash('dot\na->b');
 
-  await assert.rejects(savePicture(record, block, 'dot', '<img>', 'h'), /update/);
+  const art = await adopt(record, block, legacy, 'dot', '<new>', 'dot\na->b', h);
+  assert.equal(art, legacy);
+  assert.deepEqual(legacy.props, { 'dg-hash': h, 'dg-code': 'dot\na->b', 'dg-src': null }, 'dg-src is cleared after the block goes');
+  assert.deepEqual(legacy.artifact, { html: '<new>', title: 'dot' });
+  assert.equal(record.calls.creates, undefined, 'no second artifact');
+  assert.deepEqual(record.items, [legacy]);
 });
-test('writeBlock() restores flat lines when the first surplus delete fails', async () => {
-  const record = makeRecord();
-  const block = makeBlock(record, ['a', 'b', 'c']);
-  record.items.at(-1).delete = async () => false;
 
-  await assert.rejects(writeBlock(record, block, 'x\ny'), /could not delete/);
-  assert.deepEqual(record.items.slice(1).map((i) => i.segments[0].text), ['a', 'b', 'c']);
+test('adopt() keeps the matching legacy picture when there is no new html', async () => {
+  const record = makeRecord();
+  const block = makeBlock(record, ['dot', 'a->b']);
+  const h = await hash('dot\na->b');
+  const legacy = makeItem('old', 'artifact', { props: { 'dg-src': 'blk1', 'dg-hash': h }, parent_guid: null, record });
+  record.items.push(legacy);
+
+  await adopt(record, block, legacy, 'dot', null, 'dot\na->b', h);
+  assert.deepEqual(record.calls.updates, [], 'picture untouched');
+  assert.deepEqual(legacy.props, { 'dg-hash': h, 'dg-code': 'dot\na->b', 'dg-src': null });
+  assert.deepEqual(record.items, [legacy]);
+});
+
+test('adopt() on a block that is already gone writes and deletes nothing', async () => {
+  const record = makeRecord();
+  const block = makeBlock(record, ['dot', 'a->b']);
+  record.items.length = 0;
+
+  await adopt(record, block, null, 'dot', '<img>', 'dot\na->b', await hash('dot\na->b'));
+  assert.equal(record.calls.creates, undefined);
+  assert.deepEqual(record.calls.deletes, []);
+});
+
+test('adopt() refuses a block that changed since the render and keeps block and artifact count', async () => {
+  const record = makeRecord();
+  const block = makeBlock(record, ['dot', 'a->b']);
+  const rendered = await hash('dot\na->b');
+  record.items.find((i) => i.guid === 'blk1-l1').segments = textSegs('a->c');
+
+  await assert.rejects(adopt(record, block, null, 'dot', '<img>', 'dot\na->b', rendered), /block changed while drawing/);
+  assert.deepEqual(record.calls.deletes, []);
+  assert.ok(record.items.includes(block));
+  assert.equal(record.items.filter((i) => i.type === 'artifact').length, 0, 'nothing created for a stale render');
+});
+
+test('adopt() re-checks the block after the artifact is written and then deletes nothing', async () => {
+  const record = makeRecord();
+  const block = makeBlock(record, ['dot', 'a->b']);
+  const rendered = await hash('dot\na->b');
+  const createArtifact = record.createArtifact;
+  record.createArtifact = async (...args) => {
+    const art = await createArtifact(...args);
+    record.items.find((i) => i.guid === 'blk1-l1').segments = textSegs('typed meanwhile');
+    return art;
+  };
+
+  await assert.rejects(adopt(record, block, null, 'dot', '<img>', 'dot\na->b', rendered), /block changed while drawing/);
+  assert.deepEqual(record.calls.deletes, []);
+  assert.equal(record.items.filter((i) => i.guid.startsWith('blk1')).length, 3, 'block and lines stay');
+});
+
+test('adopt() treats an unreadable block as changed', async () => {
+  const record = makeRecord();
+  const block = makeBlock(record, ['dot', 'a->b']);
+  record.items.find((i) => i.guid === 'blk1-l1').segments = [{ type: 'mention', text: 'u' }];
+  await assert.rejects(adopt(record, block, null, 'dot', '<img>', 'dot\na->b', await hash('dot\na->b')), /block changed while drawing/);
+});
+
+test('adopt() resumes: a block that still holds the stored code is removed and dg-src is cleared, with no render', async () => {
+  const record = makeRecord();
+  const block = makeBlock(record, ['dot', 'the real code']);
+  const art = v2(record, { code: 'dot\nthe real code', extra: { 'dg-src': 'blk1' } });
+
+  // The new-render arguments differ on purpose: resume compares the block with the stored code only.
+  const result = await adopt(record, block, art, 'dot', '<img>', 'dot\nsomething else', 'otherhash');
+  assert.equal(result, art);
+  assert.deepEqual(record.calls.metas.map((m) => m.props), [{ 'dg-src': null }]);
+  assert.deepEqual(record.calls.updates, []);
+  assert.deepEqual(record.items, [art]);
+  assert.equal(art.props['dg-code'], 'dot\nthe real code');
+  assert.equal(art.props['dg-src'], null);
+});
+
+test('adopt() resumes: a block edited since keeps its text and the artifact stops naming it', async () => {
+  const record = makeRecord();
+  const block = makeBlock(record, ['dot', 'typed after the interruption']);
+  const art = v2(record, { code: 'dot\nthe real code', extra: { 'dg-src': 'blk1' } });
+
+  const result = await adopt(record, block, art, 'dot', '<img>', 'dot\nsomething else', 'otherhash');
+  assert.equal(result, art);
+  assert.deepEqual(record.calls.deletes, [], 'nothing deleted');
+  assert.deepEqual(record.items.map((i) => i.guid), ['blk1', 'blk1-l0', 'blk1-l1', 'art1'], 'block and lines stay');
+  assert.deepEqual(record.calls.metas, [{ guid: 'art1', props: { 'dg-src': null } }]);
+  assert.deepEqual(record.calls.updates, []);
+  assert.deepEqual(art.props, { 'dg-code': 'dot\nthe real code', 'dg-hash': 'oldhash', 'dg-src': null });
+});
+
+test('adopt() resumes: a block with an unreadable line counts as edited and stays', async () => {
+  const record = makeRecord();
+  const block = makeBlock(record, ['dot', 'the real code']);
+  record.items.find((i) => i.guid === 'blk1-l1').segments = [{ type: 'mention', text: 'u' }];
+  const art = v2(record, { code: 'dot\nthe real code', extra: { 'dg-src': 'blk1' } });
+
+  await adopt(record, block, art, 'dot', null, 'c', 'h');
+  assert.deepEqual(record.calls.deletes, []);
+  assert.equal(art.props['dg-src'], null);
+});
+
+test('adopt() leaves no dg-src behind after a conversion, for a new and for a 0.1.0 picture', async () => {
+  const record = makeRecord();
+  const block = makeBlock(record, ['dot', 'a->b']);
+  const h = await hash('dot\na->b');
+  const art = await adopt(record, block, null, 'dot', '<img>', 'dot\na->b', h);
+  assert.deepEqual(art.props, { 'dg-code': 'dot\na->b', 'dg-hash': h, 'dg-src': null });
+  assert.deepEqual(record.calls.metas.at(-1), { guid: art.guid, props: { 'dg-src': null } }, 'cleared after the block went');
+
+  const record2 = makeRecord();
+  const block2 = makeBlock(record2, ['dot', 'a->b']);
+  const legacy = makeItem('old', 'artifact', { props: { 'dg-src': 'blk1', 'dg-hash': h }, parent_guid: null, record: record2 });
+  record2.items.push(legacy);
+  await adopt(record2, block2, legacy, 'dot', null, 'dot\na->b', h);
+  assert.equal(legacy.props['dg-src'], null);
+});
+
+test('adopt() keeps dg-src while the block is still there', async () => {
+  const record = makeRecord();
+  const block = makeBlock(record, ['dot', 'a->b']);
+  record.failDelete = true;
+  await assert.rejects(adopt(record, block, null, 'dot', '<img>', 'dot\na->b', await hash('dot\na->b')), /could not delete/);
+  const art = record.items.find((i) => i.type === 'artifact');
+  assert.equal(art.props['dg-src'], 'blk1', 'the artifact still names the block that was not removed');
+  assert.ok(record.items.includes(block));
+});
+
+test('adopt() succeeds when the best-effort dg-src clear fails', async () => {
+  const record = makeRecord();
+  const block = makeBlock(record, ['dot', 'a->b']);
+  record.failMetaAt = 2; // the clear: the first write is the tagging of the new artifact
+  const art = await adopt(record, block, null, 'dot', '<img>', 'dot\na->b', await hash('dot\na->b'));
+  assert.deepEqual(record.items, [art], 'the block is gone');
+  assert.equal(art.props['dg-src'], 'blk1', 'a stale dg-src is harmless');
+});
+
+test('adopt() resume on a gone block does nothing', async () => {
+  const record = makeRecord();
+  const block = makeBlock(record, ['dot', 'x']);
+  const art = v2(record, { extra: { 'dg-src': 'blk1' } });
+  record.items.splice(0, 2);
+  await adopt(record, block, art, 'dot', null, 'c', 'h');
+  assert.deepEqual(record.calls.deletes, []);
+});
+
+test('adopt() keeps the artifact and reports when the block cannot be removed', async () => {
+  const record = makeRecord();
+  const block = makeBlock(record, ['dot', 'a->b']);
+  record.failDelete = true;
+  await assert.rejects(adopt(record, block, null, 'dot', '<img>', 'dot\na->b', await hash('dot\na->b')), /could not delete/);
+  const art = record.items.find((i) => i.type === 'artifact');
+  assert.equal(art.props['dg-code'], 'dot\na->b');
+});
+
+test('adopt() keeps an artifact that sits inside the block', async () => {
+  const record = makeRecord();
+  const block = makeBlock(record, ['dot', 'a->b']);
+  record.items.push(makeItem('kid', 'artifact', { props: { 'dg-code': 'k' }, parent_guid: 'blk1-l0', record }));
+  // linesFromBlock sees a non-text item, so the block counts as changed (removeBlock's own refusal has its test).
+  await assert.rejects(adopt(record, block, null, 'dot', '<img>', 'dot\na->b', await hash('dot\na->b')));
+  assert.ok(record.items.some((i) => i.guid === 'kid'));
+});
+
+test('two adopt() calls for one block leave one artifact', async () => {
+  const record = makeRecord();
+  const block = makeBlock(record, ['dot', 'a->b']);
+  const h = await hash('dot\na->b');
+  await Promise.all([
+    adopt(record, block, null, 'dot', '<img>', 'dot\na->b', h),
+    adopt(record, block, null, 'dot', '<img>', 'dot\na->b', h),
+  ]);
+  assert.equal(record.items.filter((i) => i.type === 'artifact').length, 1);
+  assert.equal(record.items.length, 1);
 });
