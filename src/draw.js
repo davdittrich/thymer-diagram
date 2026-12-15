@@ -15,8 +15,8 @@ export async function drawPage(record, server, ui, consentFn) {
   }
 
   // Plan the work first: consent only matters when something must be rendered.
-  const blocks = await diagrams(record);
   const items = await record.getLineItems(false);
+  const blocks = await diagrams(record, items);
   const jobs = [];
   let unchanged = 0;
   let failed = 0;
@@ -55,8 +55,8 @@ export async function drawPage(record, server, ui, consentFn) {
       const svg = await render(server, job.type, job.body);
       const size = sizedArtifact(svg);
       if (size.overLimit) throw new Error(`picture exceeds the 2 MiB limit (${size.bytes} bytes)`);
-      if (size.warn) warnings += 1;
       await savePicture(record, job.block, job.type, size.html, job.hash);
+      if (size.warn) warnings += 1;
       drawn += 1;
     } catch (err) {
       failed += 1;

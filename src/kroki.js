@@ -13,7 +13,8 @@ export function validateServer(server) {
   } catch {
     throw new Error('invalid Kroki server URL');
   }
-  if (url.search || url.hash || url.username || url.password) {
+  // href, not search/hash: those are empty for a bare "?" or "#".
+  if (/[?#]/.test(url.href) || url.username || url.password) {
     throw new Error('Kroki server URL must not contain a query, fragment, or credentials');
   }
   const loopback = url.protocol === 'http:' && isLoopbackUrl(url);

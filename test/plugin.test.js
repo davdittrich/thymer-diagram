@@ -55,7 +55,7 @@ async function loadPlugin() {
   return mod;
 }
 
-function startCommand({ krokiUrl = 'https://kroki.io', record }) {
+function startCommand({ record }) {
   const ui = makeUi();
   const commands = [];
   ui.addCommandPaletteCommand = (cmd) => commands.push(cmd);

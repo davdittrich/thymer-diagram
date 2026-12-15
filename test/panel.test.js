@@ -1,6 +1,7 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
 import { mountPanel } from '../src/panel.js';
 import { svgDataUri, hash } from '../src/source.js';
 import { makeRecord, makeItem, makeBlock, makeUi, makeEvents } from './fake-thymer.js';
@@ -328,7 +329,7 @@ test('Save refuses payloads over the 2 MiB cap and keeps the buffer', async () =
   fire(saveBtn, 'click');
   await settle();
   assert.equal(error.hidden, false);
-  assert.match(error.textContent, /2 MiB/);
+  assert.match(error.textContent, /2 MiB.*the picture was not saved/);
   assert.equal(textarea.value, 'mermaid\nx', 'typed buffer kept');
   assert.equal(record.items.find((i) => i.type === 'artifact'), undefined);
 });
@@ -411,7 +412,7 @@ test('switching blocks with unsaved edits asks Discard or Stay', async () => {
 test('Switch to current page reloads from another panel and stays gated on edits', async () => {
   const record = makeRecord();
   makeBlock(record, ['mermaid', 'page one']);
-  const other = makeRecord(['x']);
+  const other = makeRecord();
   other.guid = 'rec2';
   makeBlock(other, ['d2', 'page two']);
   const { ui, panel } = setup({ record, consent: true });
@@ -525,6 +526,8 @@ test('Save on a block deleted from the page offers Create new or Cancel', async 
   assert.equal(record.items.filter((i) => i.type === 'block').length, 0);
 
   fire(saveBtn, 'click');
+  await settle();
+  assert.equal(promptBar.hidden, false, 'the second Save asks again');
   fire(promptButton('Create new'), 'click');
   await settle();
   assert.equal(record.items.filter((i) => i.type === 'block').length, 1, 'Create new writes a fresh block');
@@ -1099,4 +1102,313 @@ test('reselecting a block shows the lines it has now', async () => {
   fire(select, 'change');
   await settle();
   assert.equal(textarea.value, 'mermaid\nx\nadded');
+});
+
+// Holds every call of obj[name], or only the nth one, until the returned release() runs.
+function hold(obj, name, nth) {
+  const original = obj[name];
+  let release;
+  let calls = 0;
+  const held = new Promise((r) => { release = r; });
+  obj[name] = async (...args) => {
+    calls += 1;
+    if (nth === undefined || calls === nth) await held;
+    return original.apply(obj, args);
+  };
+  return release;
+}
+
+// crypto.subtle.digest lives on the prototype: deleting the held copy restores it.
+function holdDigest(t, nth) {
+  t.after(() => { delete crypto.subtle.digest; });
+  return hold(crypto.subtle, 'digest', nth);
+}
+
+const reselect = (index) => {
+  const { select } = grab();
+  select.value = String(index);
+  fire(select, 'change');
+};
+
+// A panel on one page with another page to switch to.
+async function twoPages() {
+  const record = makeRecord();
+  const block = makeBlock(record, ['mermaid', 'page one']);
+  const other = makeRecord();
+  other.guid = 'rec2';
+  const otherBlock = makeBlock(other, ['d2', 'page two'], { guid: 'o1' });
+  const env = setup({ record, consent: true });
+  env.ui.getPanels = () => [env.panel, { getActiveRecord: () => other }];
+  await settle();
+  autoBox().checked = false;
+  return { ...env, record, block, other, otherBlock };
+}
+
+test('a block load overtaken by Switch neither writes nor unlocks while the page lists', async () => {
+  const { block, other } = await twoPages();
+  const releaseOld = hold(block, 'getTreeContext');
+  reselect(0);
+  const releaseList = hold(other, 'getLineItems');
+  fire(grab().switchBtn, 'click');
+  releaseOld();
+  await settle();
+  assert.deepEqual(controlLocks(), Array(6).fill(true));
+  releaseList();
+  await settle();
+  assert.equal(grab().textarea.value, 'd2\npage two');
+});
+
+test('a block load overtaken by Switch does not unlock an unloaded block', async () => {
+  const { block, otherBlock } = await twoPages();
+  const releaseOld = hold(block, 'getTreeContext');
+  reselect(0);
+  // The listing reads the new tree once; the second read is the panel's load.
+  const releaseLoad = hold(otherBlock, 'getTreeContext', 2);
+  fire(grab().switchBtn, 'click');
+  await settle();
+  releaseOld();
+  await settle();
+  assert.equal(grab().saveBtn.disabled, true);
+  assert.equal(grab().textarea.value, 'mermaid\npage one');
+  releaseLoad();
+  await settle();
+  assert.equal(grab().textarea.value, 'd2\npage two');
+});
+
+test('a block load overtaken while it hashes does not unlock the controls', async (t) => {
+  const { other } = await twoPages();
+  const releaseHash = holdDigest(t, 1);
+  reselect(0);
+  await settle();
+  const releaseList = hold(other, 'getLineItems');
+  fire(grab().switchBtn, 'click');
+  releaseHash();
+  await settle();
+  assert.deepEqual(controlLocks(), Array(6).fill(true));
+  releaseList();
+  await settle();
+});
+
+test('a late load of a block picked earlier keeps the typed text', async () => {
+  const record = makeRecord();
+  const block = makeBlock(record, ['mermaid', 'x']);
+  makeBlock(record, ['dot', 'second'], { guid: 'b2' });
+  setup({ record, consent: true });
+  await settle();
+  const release = hold(block, 'getTreeContext');
+  reselect(0);
+  reselect(1);
+  await settle();
+  const { textarea } = grab();
+  textarea.value = 'dot\ntyped';
+  fire(textarea, 'input');
+  release();
+  await settle();
+  assert.equal(textarea.value, 'dot\ntyped');
+});
+
+// The browser disables New while a block loads; this pins the counter itself.
+test('a block load overtaken by New diagram keeps the starter source', async () => {
+  const record = makeRecord();
+  const block = makeBlock(record, ['mermaid', 'x']);
+  setup({ record, consent: true });
+  await settle();
+  const release = hold(block, 'getTreeContext');
+  reselect(0);
+  fire(grab().newBtn, 'click');
+  release();
+  await settle();
+  assert.equal(grab().textarea.value, 'mermaid\ngraph LR\n  A --> B');
+});
+
+test('a preview overtaken while it rechecks the text shows no picture on the next block', async (t) => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'x']);
+  makeBlock(record, ['dot', 'second'], { guid: 'b2' });
+  setup({ record, consent: true });
+  await settle();
+  autoBox().checked = false;
+  const { textarea, previewBtn, previewBox } = grab();
+  textarea.value = 'mermaid\ny';
+  const release = holdDigest(t, 2);
+  fire(previewBtn, 'click');
+  await settle();
+  textarea.value = 'mermaid\nx'; // clean again, so the block switch does not ask
+  reselect(1);
+  await settle();
+  release();
+  await settle();
+  assert.equal(previewBox.children.length, 0);
+});
+
+test('a change in another panel updates Switch', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'x']);
+  const { ui, panel, events } = setup({ record, consent: true });
+  ui.getPanels = () => [panel];
+  await settle();
+  const { switchBtn } = grab();
+  assert.equal(switchBtn.disabled, true);
+  ui.getPanels = () => [panel, { getActiveRecord: () => makeRecord() }];
+  events.emit('panel.navigated', { panel: {} });
+  assert.equal(switchBtn.disabled, false);
+  ui.getPanels = () => [panel];
+  events.emit('panel.closed', { panel: {} });
+  assert.equal(switchBtn.disabled, true);
+});
+
+test('a change in another panel keeps Switch locked while the page lists', async () => {
+  const { events, other } = await twoPages();
+  const release = hold(other, 'getLineItems');
+  fire(grab().switchBtn, 'click');
+  events.emit('panel.navigated', { panel: {} });
+  assert.equal(grab().switchBtn.disabled, true);
+  release();
+  await settle();
+  assert.equal(grab().switchBtn.disabled, false);
+});
+
+test('a failed block listing shows the message and lets Switch retry', async () => {
+  const { other } = await twoPages();
+  const list = other.getLineItems;
+  other.getLineItems = async () => { throw new Error('listing failed'); };
+  fire(grab().switchBtn, 'click');
+  await settle();
+  const { error, switchBtn, saveBtn } = grab();
+  assert.equal(error.hidden, false);
+  assert.equal(error.textContent, 'listing failed');
+  assert.equal(saveBtn.disabled, true);
+  assert.equal(switchBtn.disabled, false);
+
+  other.getLineItems = list;
+  fire(switchBtn, 'click');
+  await settle();
+  assert.equal(grab().textarea.value, 'd2\npage two');
+  assert.equal(error.hidden, true);
+});
+
+test('a Save that throws shows the message and unlocks', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'x']);
+  setup({ record, consent: true });
+  await settle();
+  record.getLineItems = async () => { throw new Error('page read failed'); };
+  fire(grab().saveBtn, 'click');
+  await settle();
+  const { error, saveBtn } = grab();
+  assert.equal(error.textContent, 'page read failed');
+  assert.equal(saveBtn.disabled, false);
+});
+
+test('consent is kept for the session when storage reads but cannot write', async () => {
+  globalThis.localStorage.setItem = () => { throw new Error('quota'); };
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'x']);
+  const { panel, state } = setup({ record });
+  await settle();
+  fire(grab().allow, 'click');
+  await settle();
+  mountPanel(panel, state);
+  await settle();
+  assert.equal(grab().consentBanner.hidden, true);
+});
+
+test('consent given elsewhere after mount counts and closes the banner', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'x']);
+  setup({ record });
+  await settle();
+  store.set('dg-consent:https://kroki.io', '1');
+  const { previewBtn, consentBanner } = grab();
+  fire(previewBtn, 'click');
+  await settle();
+  assert.equal(fetches.length, 1);
+  assert.equal(consentBanner.hidden, true);
+});
+
+test('consent withdrawn after mount gates requests and asks with the server named', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'x']);
+  setup({ record, consent: true });
+  await settle();
+  store.clear();
+  const { textarea, previewBtn, consentBanner } = grab();
+  textarea.value = 'mermaid\ny';
+  fire(previewBtn, 'click');
+  await settle();
+  assert.equal(fetches.length, 1, 'no request without consent');
+  assert.equal(consentBanner.hidden, false);
+  assert.equal(consentBanner.children[0].textContent, 'Send diagram text to https://kroki.io?');
+});
+
+test('the URL error comes back after another error is cleared', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'x']);
+  makeBlock(record, ['dot', 'second'], { guid: 'b2' });
+  record.items.find((i) => i.guid === 'blk1-l1').segments = [{ type: 'mention', text: 'm' }];
+  setup({ krokiUrl: 'http://kroki.io', record });
+  await settle();
+  assert.match(grab().error.textContent, /unsupported mention/);
+  reselect(1);
+  await settle();
+  const { error } = grab();
+  assert.equal(error.hidden, false);
+  assert.match(error.textContent, /https/);
+});
+
+test('no size warning when the picture was not saved', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'x']);
+  setup({ record, consent: true });
+  await settle();
+  autoBox().checked = false;
+  let release;
+  globalThis.fetch = async () => {
+    await new Promise((r) => { release = r; });
+    return svgResponse('<svg>' + 'a'.repeat(600_000) + '</svg>');
+  };
+  const { textarea, saveBtn, error } = grab();
+  textarea.value = 'mermaid\nbig';
+  fire(saveBtn, 'click');
+  await settle();
+  record.items.find((i) => i.guid === 'blk1-l1').segments = [{ type: 'text', text: 'newer' }];
+  release();
+  await settle();
+  assert.equal(artifacts(record).length, 0);
+  assert.doesNotMatch(error.textContent, /512 KiB/);
+});
+
+test('a panel mounted before any command uses the configured server', async (t) => {
+  registerHooks({
+    load: (url, context, next) => (url.endsWith('.css')
+      ? { format: 'module', shortCircuit: true, source: 'export default ""' }
+      : next(url, context)),
+  });
+  globalThis.AppPlugin = class {};
+  t.after(() => { delete globalThis.AppPlugin; });
+  const { Plugin } = await import('../src/plugin.js');
+  const plugin = new Plugin();
+  const ui = makeUi();
+  ui.addCommandPaletteCommand = () => {};
+  plugin.ui = ui;
+  plugin.events = makeEvents();
+  plugin.getConfiguration = () => ({ custom: { krokiUrl: 'http://kroki.example' } });
+  plugin.onLoad();
+  ui.panelTypes['diagram-editor']({ getElement: () => dom, setTitle() {} });
+  assert.match(grab().error.textContent, /https/);
+});
+
+test('a Save that stops at consent drops the earlier error', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'x']);
+  setup({ krokiUrl: 'http://kroki.io', record });
+  await settle();
+  const { textarea, saveBtn } = grab();
+  textarea.value = '';
+  fire(saveBtn, 'click');
+  await settle();
+  textarea.value = 'mermaid\ny';
+  fire(saveBtn, 'click');
+  await settle();
+  assert.match(grab().error.textContent, /Kroki server must use https/);
 });

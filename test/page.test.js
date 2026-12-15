@@ -260,6 +260,23 @@ test('savePicture() deletes a new artifact when setting properties fails', async
   assert.ok(record.calls.deletes.length >= 1, 'new artifact deleted after failed setMetaProperties');
 });
 
+test('savePicture() deletes a new artifact when tagging it throws, and keeps that error', async () => {
+  const record = makeRecord();
+  const block = mermaidBlock(record);
+  record.items.push(block);
+  const createArtifact = record.createArtifact;
+  let deletes = 0;
+  record.createArtifact = async (...args) => {
+    const art = await createArtifact(...args);
+    art.setMetaProperties = async () => { throw new Error('tag failed'); };
+    art.delete = async () => { deletes += 1; throw new Error('delete failed'); };
+    return art;
+  };
+
+  await assert.rejects(savePicture(record, block, 'dot', '<img>', 'h'), /tag failed/);
+  assert.equal(deletes, 1);
+});
+
 test('two concurrent savePicture() calls for one block leave one artifact', async () => {
   const record = makeRecord();
   const block = mermaidBlock(record);

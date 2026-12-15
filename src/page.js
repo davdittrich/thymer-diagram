@@ -1,8 +1,8 @@
 import { TYPES, firstLineText, normalize } from './source.js';
 
 // Returns unstyled code blocks whose line 1 names a Kroki type, in tree order.
-export async function diagrams(record) {
-  const items = await record.getLineItems(false);
+export async function diagrams(record, items) {
+  items ??= await record.getLineItems(false);
   const childrenByParent = new Map();
   for (const item of items) {
     if (!item.parent_guid || item.parent_guid === record.guid) continue;
@@ -129,10 +129,12 @@ async function writePicture(record, block, type, html, hash) {
     : null;
   const created = await record.createArtifact(parent === record ? null : parent, block, { title: type, html });
   if (!created) throw new Error('could not create the artifact');
-  const ok = await created.setMetaProperties({ 'dg-src': block.guid, 'dg-hash': hash });
-  if (!ok) {
-    await created.delete();
-    throw new Error('could not set artifact properties');
+  try {
+    const ok = await created.setMetaProperties({ 'dg-src': block.guid, 'dg-hash': hash });
+    if (!ok) throw new Error('could not set artifact properties');
+  } catch (err) {
+    await created.delete().catch(() => {}); // untagged, it would never be found again
+    throw err;
   }
   return created;
 }

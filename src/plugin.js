@@ -9,7 +9,6 @@ export class Plugin extends AppPlugin {
   onLoad() {
     const state = {
       activeRecord: null,
-      krokiUrl: DEFAULT_KROKI_URL,
       ui: this.ui,
       events: this.events,
       consentMemory: new Set(),
@@ -18,6 +17,7 @@ export class Plugin extends AppPlugin {
     const refreshConfig = () => {
       state.krokiUrl = this.getConfiguration().custom?.krokiUrl || DEFAULT_KROKI_URL;
     };
+    refreshConfig(); // Thymer may restore a panel before any command runs
 
     // Origin-keyed first-use consent for outbound Kroki requests (consent.js owns storage).
     const consentFn = async (origin) => {

@@ -188,6 +188,33 @@ test('drawPage() renders with bounded concurrency of 3', async () => {
   assert.match(ui.toasts[0].message, /Drawn: 6/);
 });
 
+test('drawPage() reads the page once to plan', async () => {
+  const record = makeRecord();
+  const block = makeBlock(record, ['dot', 'digraph{a->b}']);
+  record.items.push({
+    type: 'artifact', guid: 'art1', props: { 'dg-src': block.guid, 'dg-hash': await hash('dot\ndigraph{a->b}') },
+    parent_guid: null,
+  });
+  const read = record.getLineItems;
+  let reads = 0;
+  record.getLineItems = async (expand) => { reads += 1; return read(expand); };
+
+  await drawPage(record, 'https://kroki.io', makeUi(), allow);
+  assert.equal(reads, 1);
+});
+
+test('drawPage() counts no size warning for a picture it could not save', async () => {
+  const record = makeRecord();
+  makeBlock(record, ['mermaid', 'x']);
+  record.failMeta = true;
+  const ui = makeUi();
+  globalThis.fetch = async () => svgResponse('<svg>' + 'a'.repeat(600_000) + '</svg>');
+
+  await drawPage(record, 'https://kroki.io', ui, allow);
+  assert.match(ui.toasts[0].message, /Drawn: 0, unchanged: 0, failed: 1/);
+  assert.doesNotMatch(ui.toasts[0].message, /warnings/);
+});
+
 test('drawPage() halts the queue on HTTP 429 and counts halted blocks as failed', async () => {
   const record = makeRecord();
   for (let i = 0; i < 6; i += 1) makeBlock(record, ['mermaid', `graph TD; n${i}`]);

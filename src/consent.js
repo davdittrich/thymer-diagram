@@ -5,10 +5,11 @@
 export const consentKey = (origin) => `dg-consent:${origin}`;
 
 export function hasConsent(origin, memory) {
+  if (memory.has(origin)) return true; // storage may be readable yet refuse writes
   try {
     return globalThis.localStorage.getItem(consentKey(origin)) === '1';
   } catch {
-    return memory.has(origin);
+    return false;
   }
 }
 

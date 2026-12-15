@@ -82,10 +82,12 @@ export function mountPanel(panel, state) {
   let inflight = null; // AbortController for the running preview request
   let debounceTimer = null;
   let saving = false;
+  let view = 0; // moves whenever the panel starts showing something else
+  let loading = false; // the page's block list is on its way
 
   const dirty = () => record !== null && textarea.value !== loadedText;
 
-  let serverError = false; // an invalid server URL stays visible across block loads
+  let serverError = ''; // an invalid server URL stays visible across block loads
   let previewError = false; // a preview may clear only what a preview raised
   const showError = (message, warn = false) => {
     previewError = false;
@@ -93,7 +95,10 @@ export function mountPanel(panel, state) {
     errorEl.className = warn ? 'dg-warn' : 'dg-error';
     errorEl.hidden = false;
   };
-  const clearError = () => { if (!serverError) errorEl.hidden = true; };
+  const clearError = () => {
+    if (serverError) showError(serverError);
+    else errorEl.hidden = true;
+  };
 
   // Inline two-button prompt (Discard/Stay, Reload/Overwrite, Create new/Cancel).
   const showPrompt = (message, primary, secondary, onPrimary, onSecondary) => {
@@ -117,15 +122,20 @@ export function mountPanel(panel, state) {
     serverUrl = validateServer(krokiUrl);
     statusEl.textContent = serverUrl.origin;
   } catch (err) {
-    serverError = true;
-    showError(err.message);
+    serverError = err.message;
+    showError(serverError);
   }
   const loopback = serverUrl !== null && isLoopbackUrl(serverUrl);
 
   // Origin-keyed consent with the same storage rules as the draw command.
-  let consented = false;
   const origin = serverUrl?.origin ?? '';
-  const granted = () => loopback || consented;
+  // Read on each use: the draw command or another panel may have stored it since mount.
+  const granted = () => {
+    if (loopback) return true;
+    if (!hasConsent(origin, state.consentMemory)) return false;
+    consentBanner.hidden = true;
+    return true;
+  };
   // A blocked action brings the banner back after Decline; an invalid URL has nothing to consent to.
   const askAgain = () => { if (serverUrl) consentBanner.hidden = false; };
 
@@ -140,7 +150,7 @@ export function mountPanel(panel, state) {
     .find((p) => p !== panel && p.getActiveRecord() !== null)?.getActiveRecord() ?? null;
 
   const updateSwitchState = () => {
-    switchBtn.disabled = saving || dirty() || !otherPanelRecord();
+    switchBtn.disabled = saving || loading || dirty() || !otherPanelRecord();
   };
 
   // Everything that could start a second Save or replace the block stays locked while one runs.
@@ -175,14 +185,15 @@ export function mountPanel(panel, state) {
       const sourceHash = await hash(textarea.value);
       if (inflight !== controller || !root.isConnected) return; // edited or closed while hashing
       if (cache?.hash === sourceHash) {
-      showSvg(cache.svg);
-      if (previewError) clearError();
-      return;
-    }
+        showSvg(cache.svg);
+        if (previewError) clearError();
+        return;
+      }
       if (!granted()) return; // the consent banner gates outbound requests
       const svg = await render(krokiUrl, parsed.type, parsed.body, controller.signal);
       if (inflight !== controller) return; // superseded by a newer request
-      if ((await hash(textarea.value)) !== sourceHash) return; // text changed mid-render
+      // The text changed mid-render, or the request was dropped while rechecking it.
+      if ((await hash(textarea.value)) !== sourceHash || inflight !== controller) return;
       cache = { hash: sourceHash, svg };
       showSvg(svg);
       if (previewError) clearError();
@@ -198,6 +209,7 @@ export function mountPanel(panel, state) {
   }
 
   async function loadIndex(index) {
+    const mine = ++view;
     abortInflight();
     clearTimeout(debounceTimer);
     cache = null;
@@ -209,7 +221,7 @@ export function mountPanel(panel, state) {
     // Its lines may have changed since the list was read; locked so Save cannot run on the old text.
     setEditingEnabled(false);
     await currentBlock?.getTreeContext().catch(() => {}); // a deleted block: Save reports it
-    if (currentIndex !== index) return;
+    if (view !== mine) return;
     const { text, error } = linesFromBlock(currentBlock);
     if (error) {
       textarea.value = '';
@@ -224,7 +236,9 @@ export function mountPanel(panel, state) {
     clearError();
     textarea.value = text;
     loadedText = text;
-    openHash = await hash(text);
+    const textHash = await hash(text);
+    if (view !== mine) return;
+    openHash = textHash;
     setEditingEnabled(true);
     updateSwitchState();
     if (autoBox.checked && granted()) await doRender();
@@ -232,6 +246,7 @@ export function mountPanel(panel, state) {
 
   // Authoring mode: the panel writes a brand-new block on Save.
   function enterAuthoring() {
+    view += 1;
     abortInflight();
     clearTimeout(debounceTimer);
     cache = null;
@@ -261,11 +276,21 @@ export function mountPanel(panel, state) {
 
   async function loadBlocks() {
     // Nothing may act while the page's blocks are on their way.
+    view += 1; // drops a block load still under way
+    loading = true;
     setEditingEnabled(false);
     select.disabled = true;
     switchBtn.disabled = true;
     promptBar.hidden = true;
-    await listBlocks();
+    try {
+      await listBlocks();
+    } catch (err) {
+      loading = false;
+      showError(err.message);
+      updateSwitchState(); // Switch is the way to retry
+      return;
+    }
+    loading = false;
     const usable = blocks.length > 0;
     select.disabled = !usable;
     if (usable) {
@@ -285,10 +310,19 @@ export function mountPanel(panel, state) {
     setSaving(true);
     try {
       await writeAndDraw(text, parsed, overwrite);
+    } catch (err) {
+      showError(err.message);
     } finally {
       setSaving(false);
     }
   }
+
+  // The block as the page holds it now, tree loaded; undefined once it is deleted.
+  const findLive = async (guid) => {
+    const found = (await record.getLineItems(false)).find((item) => item.guid === guid);
+    await found?.getTreeContext();
+    return found;
+  };
 
   // Writes the block (creating it when authoring), then renders and saves the picture.
   async function writeAndDraw(text, parsed, overwrite) {
@@ -296,14 +330,12 @@ export function mountPanel(panel, state) {
     let block = currentBlock;
     if (block) {
       // Conflict checks against the live page state before rewriting.
-      const items = await record.getLineItems(false);
-      const liveBlock = items.find((item) => item.guid === block.guid);
+      const liveBlock = await findLive(block.guid);
       if (!liveBlock) {
         showPrompt('The diagram block was deleted on the page.', 'Create new', 'Cancel',
           () => { currentBlock = null; doSave(); }, () => {});
         return;
       }
-      await liveBlock.getTreeContext();
       const { text: liveText, error } = linesFromBlock(liveBlock);
       const liveHash = error ? `error:${error}` : await hash(liveText);
       if (!overwrite && openHash !== null && liveHash !== openHash) {
@@ -339,6 +371,7 @@ export function mountPanel(panel, state) {
     }
 
     loadedText = text;
+    clearError(); // the text is saved; an earlier complaint no longer applies
     if (!granted()) { askAgain(); return; } // no consent: the block is written, nothing else
 
     let svg;
@@ -356,19 +389,18 @@ export function mountPanel(panel, state) {
 
     const size = sizedArtifact(svg);
     if (size.overLimit) {
-      showError(`Picture is over the 2 MiB limit (${size.bytes} bytes); nothing was saved.`);
+      showError(`Picture is over the 2 MiB limit (${size.bytes} bytes); the picture was not saved.`);
       return;
     }
-    if (size.warn) showError(`Picture is over 512 KiB (${size.bytes} bytes) but was saved.`, true);
     try {
       // The block may have moved on while rendering (another panel, a reopened one): skip a stale picture.
-      const live = (await record.getLineItems(false)).find((item) => item.guid === block.guid);
+      const live = await findLive(block.guid);
       if (!live) return;
-      await live.getTreeContext();
       const current = linesFromBlock(live);
       if (current.error || (await hash(current.text)) !== sourceHash) return;
       await savePicture(record, block, parsed.type, size.html, sourceHash);
-      if (!size.warn) clearError();
+      if (size.warn) showError(`Picture is over 512 KiB (${size.bytes} bytes) but was saved.`, true);
+      else clearError();
     } catch (err) {
       showError(err.message);
     }
@@ -381,7 +413,6 @@ export function mountPanel(panel, state) {
   };
 
   allowBtn.addEventListener('click', () => {
-    consented = true;
     rememberConsent(origin, state.consentMemory);
     consentBanner.hidden = true;
     if (autoBox.checked && textarea.value) doRender();
@@ -425,6 +456,8 @@ export function mountPanel(panel, state) {
       abortInflight();
       clearTimeout(debounceTimer);
       for (const id of handlerIds.splice(0)) state.events.off(id);
+    } else if (record) {
+      updateSwitchState(); // the page Switch would take may have changed
     }
   };
   handlerIds.push(state.events.on('panel.closed', onPanelEvent));
@@ -440,11 +473,8 @@ export function mountPanel(panel, state) {
     return;
   }
   if (serverUrl && !loopback) {
-    consented = hasConsent(origin, state.consentMemory);
-    if (!consented) {
-      messageEl.textContent = `Send diagram text to ${origin}?`;
-      consentBanner.hidden = false;
-    }
+    messageEl.textContent = `Send diagram text to ${origin}?`; // Preview and Save may ask later
+    consentBanner.hidden = hasConsent(origin, state.consentMemory);
   }
   loadBlocks();
 }

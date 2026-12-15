@@ -28,6 +28,8 @@ test('validateServer allows http only on loopback hosts', () => {
 test('validateServer rejects queries, fragments, credentials, and garbage', () => {
   assert.throws(() => validateServer('https://kroki.io/?a=1'));
   assert.throws(() => validateServer('https://kroki.io/#frag'));
+  assert.throws(() => validateServer('https://kroki.io/?'), /query, fragment/);
+  assert.throws(() => validateServer('https://kroki.io/#'), /query, fragment/);
   assert.throws(() => validateServer('https://user:pass@kroki.io'));
   assert.throws(() => validateServer('not a url'));
   assert.throws(() => validateServer(''));

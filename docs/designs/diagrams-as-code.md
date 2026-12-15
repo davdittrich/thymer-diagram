@@ -217,6 +217,9 @@ Encoded `artifactHtml` payloads over 512 KiB (524,288 UTF-8 bytes) trigger a
 warning, and the plugin refuses payloads over 2 MiB (2,097,152 UTF-8 bytes).
 This is the plugin's own cap: Thymer's upload limit is 30 MiB (measured on
 desktop 1.0.20).
+Preview and draw also stop reading a Kroki response past 2 MiB of SVG bytes.
+The save limit applies to the encoded artifact, which can be larger.
+
 `test/app.mjs` will verify Thymer's artifact iframe sandbox, CSP, and expanded
 height behavior.
 
@@ -282,8 +285,8 @@ banner offering **Reload** or **Overwrite**).
 If saving the block fails mid-Save, the panel keeps its in-memory text buffer,
 and shows an error banner. The retry checks for a conflict again.
 If rendering fails, the existing picture and old `dg-hash` stay untouched.
-If saving the picture fails, the artifact never carries a current `dg-hash`, so
-the draw command sees it as outdated.
+If saving the picture fails, a changed picture never keeps a current `dg-hash`,
+so the draw command sees it as outdated.
 
 ## Alternatives Considered
 
@@ -582,7 +585,10 @@ dependencies.
   true })` at the end (including on 0-diagram pages) with `message` `"Drawn: N,
   unchanged: M, failed: K"`, appending `"; W warnings"` if `W > 0` and
   `"\nFirst error: <msg>"` if `K > 0`.
-  Failed blocks keep their old picture and `dg-hash`.
+
+  Failed blocks keep their old picture and `dg-hash` when rendering fails.
+  Before an existing picture changes, its `dg-hash` is cleared, so a failed
+  change leaves the picture outdated for the draw command.
 
 #### 9. `src/panel.js` and `src/panel.css` (Create)
 
@@ -663,7 +669,7 @@ dependencies.
   cleanup).
   `draw.test.js` covers hash-skip, concurrency 3, HTTP 429 halt, consent
   decline, segment errors, 0-diagram notice, empty-body skip, preserving old
-  picture/`dg-hash` on failure, and 512 KiB / 2 MiB limits.
+  picture/`dg-hash` on render failure, and 512 KiB / 2 MiB limits.
 
 #### 11. `test/live.mjs` (Create)
 

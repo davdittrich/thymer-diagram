@@ -75,15 +75,15 @@ export function makeItem(guid, type, { segments = [], props = null, parent_guid 
     async getTreeContext() {
       const childrenOf = (g) => record.items.filter((it) => it.parent_guid === g);
       const descendants = [];
-      const collect = (g, depth) => {
+      const collect = (g) => {
         for (const child of childrenOf(g)) {
           descendants.push(child);
           child.children = childrenOf(child.guid);
-          collect(child.guid, depth + 1);
+          collect(child.guid);
         }
       };
       item.children = childrenOf(guid);
-      collect(guid, 0);
+      collect(guid);
       item._treeLoaded = true;
       return { ancestors: [], descendants };
     },

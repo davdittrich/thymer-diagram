@@ -154,7 +154,7 @@ var plugins = (() => {
     } catch {
       throw new Error("invalid Kroki server URL");
     }
-    if (url.search || url.hash || url.username || url.password) {
+    if (/[?#]/.test(url.href) || url.username || url.password) {
       throw new Error("Kroki server URL must not contain a query, fragment, or credentials");
     }
     const loopback = url.protocol === "http:" && isLoopbackUrl(url);
@@ -227,8 +227,8 @@ ${detail}` : ""}`);
   __name(render, "render");
 
   // src/page.js
-  async function diagrams(record) {
-    const items = await record.getLineItems(false);
+  async function diagrams(record, items) {
+    items ??= await record.getLineItems(false);
     const childrenByParent = /* @__PURE__ */ new Map();
     for (const item of items) {
       if (!item.parent_guid || item.parent_guid === record.guid) continue;
@@ -338,8 +338,8 @@ ${detail}` : ""}`);
     const existing = picture(await record.getLineItems(false), block);
     if (existing) {
       const tag = /* @__PURE__ */ __name(async (value) => {
-        const ok2 = await existing.setMetaProperties({ "dg-src": block.guid, "dg-hash": value });
-        if (!ok2) throw new Error("could not set artifact properties");
+        const ok = await existing.setMetaProperties({ "dg-src": block.guid, "dg-hash": value });
+        if (!ok) throw new Error("could not set artifact properties");
       }, "tag");
       await tag(null);
       const updated = await existing.updateArtifact({ html, title: type });
@@ -350,10 +350,13 @@ ${detail}` : ""}`);
     const parent = block.parent_guid && block.parent_guid !== record.guid ? await block.getParent() : null;
     const created = await record.createArtifact(parent === record ? null : parent, block, { title: type, html });
     if (!created) throw new Error("could not create the artifact");
-    const ok = await created.setMetaProperties({ "dg-src": block.guid, "dg-hash": hash2 });
-    if (!ok) {
-      await created.delete();
-      throw new Error("could not set artifact properties");
+    try {
+      const ok = await created.setMetaProperties({ "dg-src": block.guid, "dg-hash": hash2 });
+      if (!ok) throw new Error("could not set artifact properties");
+    } catch (err) {
+      await created.delete().catch(() => {
+      });
+      throw err;
     }
     return created;
   }
@@ -370,8 +373,8 @@ ${detail}` : ""}`);
       ui.addToaster({ title: TOAST_TITLE, message: err.message, dismissible: true });
       return;
     }
-    const blocks = await diagrams(record);
     const items = await record.getLineItems(false);
+    const blocks = await diagrams(record, items);
     const jobs = [];
     let unchanged = 0;
     let failed = 0;
@@ -412,8 +415,8 @@ ${detail}` : ""}`);
         const svg = await render(server, job.type, job.body);
         const size = sizedArtifact(svg);
         if (size.overLimit) throw new Error(`picture exceeds the 2 MiB limit (${size.bytes} bytes)`);
-        if (size.warn) warnings += 1;
         await savePicture(record, job.block, job.type, size.html, job.hash);
+        if (size.warn) warnings += 1;
         drawn += 1;
       } catch (err) {
         failed += 1;
@@ -442,10 +445,11 @@ First error: ${firstError}`;
   // src/consent.js
   var consentKey = /* @__PURE__ */ __name((origin) => `dg-consent:${origin}`, "consentKey");
   function hasConsent(origin, memory) {
+    if (memory.has(origin)) return true;
     try {
       return globalThis.localStorage.getItem(consentKey(origin)) === "1";
     } catch {
-      return memory.has(origin);
+      return false;
     }
   }
   __name(hasConsent, "hasConsent");
@@ -526,8 +530,10 @@ First error: ${firstError}`;
     let inflight = null;
     let debounceTimer = null;
     let saving = false;
+    let view = 0;
+    let loading = false;
     const dirty = /* @__PURE__ */ __name(() => record !== null && textarea.value !== loadedText, "dirty");
-    let serverError = false;
+    let serverError = "";
     let previewError = false;
     const showError = /* @__PURE__ */ __name((message, warn = false) => {
       previewError = false;
@@ -536,7 +542,8 @@ First error: ${firstError}`;
       errorEl.hidden = false;
     }, "showError");
     const clearError = /* @__PURE__ */ __name(() => {
-      if (!serverError) errorEl.hidden = true;
+      if (serverError) showError(serverError);
+      else errorEl.hidden = true;
     }, "clearError");
     const showPrompt = /* @__PURE__ */ __name((message, primary, secondary, onPrimary, onSecondary) => {
       promptBar.replaceChildren();
@@ -564,13 +571,17 @@ First error: ${firstError}`;
       serverUrl = validateServer(krokiUrl);
       statusEl.textContent = serverUrl.origin;
     } catch (err) {
-      serverError = true;
-      showError(err.message);
+      serverError = err.message;
+      showError(serverError);
     }
     const loopback = serverUrl !== null && isLoopbackUrl(serverUrl);
-    let consented = false;
     const origin = serverUrl?.origin ?? "";
-    const granted = /* @__PURE__ */ __name(() => loopback || consented, "granted");
+    const granted = /* @__PURE__ */ __name(() => {
+      if (loopback) return true;
+      if (!hasConsent(origin, state.consentMemory)) return false;
+      consentBanner.hidden = true;
+      return true;
+    }, "granted");
     const askAgain = /* @__PURE__ */ __name(() => {
       if (serverUrl) consentBanner.hidden = false;
     }, "askAgain");
@@ -582,7 +593,7 @@ First error: ${firstError}`;
     }, "setEditingEnabled");
     const otherPanelRecord = /* @__PURE__ */ __name(() => state.ui.getPanels?.().find((p) => p !== panel && p.getActiveRecord() !== null)?.getActiveRecord() ?? null, "otherPanelRecord");
     const updateSwitchState = /* @__PURE__ */ __name(() => {
-      switchBtn.disabled = saving || dirty() || !otherPanelRecord();
+      switchBtn.disabled = saving || loading || dirty() || !otherPanelRecord();
     }, "updateSwitchState");
     const setSaving = /* @__PURE__ */ __name((on) => {
       saving = on;
@@ -621,7 +632,7 @@ First error: ${firstError}`;
         if (!granted()) return;
         const svg = await render(krokiUrl, parsed.type, parsed.body, controller.signal);
         if (inflight !== controller) return;
-        if (await hash(textarea.value) !== sourceHash) return;
+        if (await hash(textarea.value) !== sourceHash || inflight !== controller) return;
         cache = { hash: sourceHash, svg };
         showSvg(svg);
         if (previewError) clearError();
@@ -636,6 +647,7 @@ First error: ${firstError}`;
     }
     __name(doRender, "doRender");
     async function loadIndex(index) {
+      const mine = ++view;
       abortInflight();
       clearTimeout(debounceTimer);
       cache = null;
@@ -647,7 +659,7 @@ First error: ${firstError}`;
       setEditingEnabled(false);
       await currentBlock?.getTreeContext().catch(() => {
       });
-      if (currentIndex !== index) return;
+      if (view !== mine) return;
       const { text, error } = linesFromBlock(currentBlock);
       if (error) {
         textarea.value = "";
@@ -662,13 +674,16 @@ First error: ${firstError}`;
       clearError();
       textarea.value = text;
       loadedText = text;
-      openHash = await hash(text);
+      const textHash = await hash(text);
+      if (view !== mine) return;
+      openHash = textHash;
       setEditingEnabled(true);
       updateSwitchState();
       if (autoBox.checked && granted()) await doRender();
     }
     __name(loadIndex, "loadIndex");
     function enterAuthoring() {
+      view += 1;
       abortInflight();
       clearTimeout(debounceTimer);
       cache = null;
@@ -697,11 +712,21 @@ First error: ${firstError}`;
     }
     __name(listBlocks, "listBlocks");
     async function loadBlocks() {
+      view += 1;
+      loading = true;
       setEditingEnabled(false);
       select.disabled = true;
       switchBtn.disabled = true;
       promptBar.hidden = true;
-      await listBlocks();
+      try {
+        await listBlocks();
+      } catch (err) {
+        loading = false;
+        showError(err.message);
+        updateSwitchState();
+        return;
+      }
+      loading = false;
       const usable = blocks.length > 0;
       select.disabled = !usable;
       if (usable) {
@@ -724,17 +749,23 @@ First error: ${firstError}`;
       setSaving(true);
       try {
         await writeAndDraw(text, parsed, overwrite);
+      } catch (err) {
+        showError(err.message);
       } finally {
         setSaving(false);
       }
     }
     __name(doSave, "doSave");
+    const findLive = /* @__PURE__ */ __name(async (guid) => {
+      const found = (await record.getLineItems(false)).find((item) => item.guid === guid);
+      await found?.getTreeContext();
+      return found;
+    }, "findLive");
     async function writeAndDraw(text, parsed, overwrite) {
       const sourceHash = await hash(text);
       let block = currentBlock;
       if (block) {
-        const items = await record.getLineItems(false);
-        const liveBlock = items.find((item) => item.guid === block.guid);
+        const liveBlock = await findLive(block.guid);
         if (!liveBlock) {
           showPrompt(
             "The diagram block was deleted on the page.",
@@ -749,7 +780,6 @@ First error: ${firstError}`;
           );
           return;
         }
-        await liveBlock.getTreeContext();
         const { text: liveText, error } = linesFromBlock(liveBlock);
         const liveHash = error ? `error:${error}` : await hash(liveText);
         if (!overwrite && openHash !== null && liveHash !== openHash) {
@@ -786,6 +816,7 @@ First error: ${firstError}`;
         }
       }
       loadedText = text;
+      clearError();
       if (!granted()) {
         askAgain();
         return;
@@ -803,18 +834,17 @@ First error: ${firstError}`;
       }
       const size = sizedArtifact(svg);
       if (size.overLimit) {
-        showError(`Picture is over the 2 MiB limit (${size.bytes} bytes); nothing was saved.`);
+        showError(`Picture is over the 2 MiB limit (${size.bytes} bytes); the picture was not saved.`);
         return;
       }
-      if (size.warn) showError(`Picture is over 512 KiB (${size.bytes} bytes) but was saved.`, true);
       try {
-        const live = (await record.getLineItems(false)).find((item) => item.guid === block.guid);
+        const live = await findLive(block.guid);
         if (!live) return;
-        await live.getTreeContext();
         const current = linesFromBlock(live);
         if (current.error || await hash(current.text) !== sourceHash) return;
         await savePicture(record, block, parsed.type, size.html, sourceHash);
-        if (!size.warn) clearError();
+        if (size.warn) showError(`Picture is over 512 KiB (${size.bytes} bytes) but was saved.`, true);
+        else clearError();
       } catch (err) {
         showError(err.message);
       }
@@ -829,7 +859,6 @@ First error: ${firstError}`;
       });
     }, "guardUnsaved");
     allowBtn.addEventListener("click", () => {
-      consented = true;
       rememberConsent(origin, state.consentMemory);
       consentBanner.hidden = true;
       if (autoBox.checked && textarea.value) doRender();
@@ -871,6 +900,8 @@ First error: ${firstError}`;
         abortInflight();
         clearTimeout(debounceTimer);
         for (const id of handlerIds.splice(0)) state.events.off(id);
+      } else if (record) {
+        updateSwitchState();
       }
     }, "onPanelEvent");
     handlerIds.push(state.events.on("panel.closed", onPanelEvent));
@@ -885,11 +916,8 @@ First error: ${firstError}`;
       return;
     }
     if (serverUrl && !loopback) {
-      consented = hasConsent(origin, state.consentMemory);
-      if (!consented) {
-        messageEl.textContent = `Send diagram text to ${origin}?`;
-        consentBanner.hidden = false;
-      }
+      messageEl.textContent = `Send diagram text to ${origin}?`;
+      consentBanner.hidden = hasConsent(origin, state.consentMemory);
     }
     loadBlocks();
   }
@@ -904,7 +932,6 @@ First error: ${firstError}`;
     onLoad() {
       const state = {
         activeRecord: null,
-        krokiUrl: DEFAULT_KROKI_URL,
         ui: this.ui,
         events: this.events,
         consentMemory: /* @__PURE__ */ new Set()
@@ -912,6 +939,7 @@ First error: ${firstError}`;
       const refreshConfig = /* @__PURE__ */ __name(() => {
         state.krokiUrl = this.getConfiguration().custom?.krokiUrl || DEFAULT_KROKI_URL;
       }, "refreshConfig");
+      refreshConfig();
       const consentFn = /* @__PURE__ */ __name(async (origin) => {
         if (hasConsent(origin, state.consentMemory)) return true;
         if (!globalThis.window?.confirm(`Send diagram text to ${origin}?`)) return false;
