@@ -4,8 +4,7 @@
   "author": "davdittrich",
   "version": "0.1.0",
   "type": "global",
-  "files": {
-    "config": "plugin.json",
-    "js": "dist/plugin.js"
-  }
+  "description": "Draw diagrams from code blocks with Kroki (Mermaid, PlantUML, D2, Graphviz and 28 more) and save them as pictures on the page.",
+  "homepage": "https://github.com/davdittrich/thymer-diagram",
+  "files": { "config": "plugin.json", "js": "dist/plugin.js" }
 }

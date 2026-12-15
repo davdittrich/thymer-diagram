@@ -10,6 +10,10 @@ package-lock.json
 .cursor/
 .qwen/
 
+# Root-level reports and agent notes; README.md is the only tracked root .md
+/*.md
+!/README.md
+
 # Beads / Dolt files (added by bd init)
 .dolt/
 *.db

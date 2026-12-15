@@ -1,53 +1,98 @@
-# Diagrams as Code for Thymer
+# Diagrams as code for Thymer with Kroki
 
-A Thymer plugin that turns diagram text into a picture. A standard Thymer code
-block holds the Kroki type on line 1 and the diagram source below it; the
-plugin sends the source to a Kroki server, which draws it, and the plugin
-saves the SVG in an HTML artifact line directly under the block. A side panel
-lets you create and edit diagrams by typing, with live preview, so Thymer's
-auto-formatting never touches your diagram text.
+Diagrams as Code is a [Thymer](https://thymer.com) plugin that draws diagrams
+from text. You write the diagram in an ordinary code block, with the
+[Kroki](https://kroki.io) type on line 1 and the source below it. The plugin
+sends that text to a Kroki server and saves the SVG it gets back as a picture
+directly under the block. A side panel lets you write and edit a diagram with a
+live preview, so Thymer's autoformatting never touches your source.
 
-## Privacy
+- Supports all 32 Kroki types. Examples are Mermaid, PlantUML, Graphviz and D2.
+- **Draw diagrams on this page** renders every block that has no picture or an
+  outdated one, and leaves up-to-date pictures alone.
+- **Edit diagrams on this page** opens a panel with a source editor and a
+  preview that updates 0.8 seconds after you stop typing.
+- Keeps your source as plain code-block lines, so the diagram stays readable,
+  searchable and editable without the plugin.
+- Asks once per server before it sends anything. A Kroki server on your own
+  machine needs no consent and keeps everything local.
 
-Sending diagram text to a remote Kroki server moves that text outside your
-end-to-end encrypted workspace. The plugin only sends source when you draw,
-save, or preview, and only to the configured server. For non-local servers it
-asks for consent once per server origin before the first request. A self-hosted
-Kroki server on your own machine keeps everything local; rendering while
-offline is not supported.
+It runs in the Thymer desktop app (tested with 1.0.20). The web app and the
+mobile app are not tested.
+Plugin ID: `davdittrich.diagrams-as-code`. License: [MIT](LICENSE).
 
-## Setup
+## Requirements
 
-1. In Thymer, add a plugin from this GitHub repository (the
-   `thymer-plugin.json` manifest points at `plugin.json` and `dist/plugin.js`).
-2. Optionally set the server in the plugin configuration:
-   `custom.krokiUrl` (default `https://kroki.io`; any `https:` host, or
-   `http:` only on `localhost`, `127.0.0.1`, or `[::1]`).
+- A Thymer workspace where you can add plugins.
+- A network route to a Kroki server: the public `https://kroki.io` or your own.
 
-The committed `dist/plugin.js` is the release bundle; Thymer installs without
-building. Rebuild it with `npm run build` after changing anything under `src/`
-and commit the result (`npm run check:dist` fails when it is stale).
+## Install
 
-## Usage
+A plugin runs with your access to the workspace, so read the code before you
+install it. The easiest route is the GitHub address. Thymer reads the manifest
+[`thymer-plugin.json`](thymer-plugin.json) and fetches the built files from this
+repository.
 
-* **Draw diagrams on this page** renders every diagram code block on the open
-  page that has no picture or an outdated one, and leaves existing up-to-date
-  pictures untouched. Failed blocks keep their old picture.
-* **Edit diagrams on this page** opens a side panel to browse the page's
-  diagrams, preview them while you type, and save edits into the same block
-  and artifact line.
-* To write a diagram by hand, add an unstyled code block whose first line is a
-  Kroki type name (case and surrounding spaces do not matter), then the
-  diagram source. Paste-friendly: Thymer turns pasted indentation into nested
-  lines; drawing restores them at two spaces per level (the original indent
-  width is lost).
+### From GitHub (recommended)
 
-A new artifact line starts **collapsed**; expand it to see the picture. It
-stays expanded on that device.
+1. In Thymer, open the **Plugins** panel.
+2. On the **Global Plugins** tab, open **Add plugin** and select
+   **Install from URL**.
+3. Paste `https://github.com/davdittrich/thymer-diagram`.
+4. Select **Load Plugin**, review the details, then select **Install**.
 
-## Diagram types
+To update, select **Check for updates** in the same panel. Each
+[release](https://github.com/davdittrich/thymer-diagram/releases) lists what
+changed.
 
-The plugin supports all 32 Kroki types, subject to server helper availability:
+### From the source
+
+Use this route to run your own changes or to pin the code you reviewed.
+
+1. In Thymer, open **Plugins**. Select **Add plugin**, then **Create a plugin**.
+2. Paste these files into the code editor:
+
+   | File | Paste into |
+   | --- | --- |
+   | `dist/plugin.js` | Custom Code |
+   | `plugin.json` | Configuration |
+
+3. Select **Preview**, then **Save**.
+
+Paste `dist/plugin.js`, not the files under `src/`. The committed bundle is the
+release build. If you change the source, run `npm install` and `npm run build`
+first (Node 22.15 or later).
+
+## Configuration
+
+The plugin has one setting, `custom.krokiUrl` in the plugin configuration. It
+defaults to `https://kroki.io`. The value must be an `https:` address, or an
+`http:` address on `localhost`, `127.0.0.1` or `[::1]`. An address with
+credentials, a query or a fragment is refused.
+
+```json
+{ "custom": { "krokiUrl": "http://localhost:8000" } }
+```
+
+## Write a diagram
+
+Add an unstyled code block. Put a Kroki type name on line 1 (case and
+surrounding spaces do not matter) and the diagram source below it:
+
+```text
+mermaid
+flowchart LR
+  idea --> draft --> published
+```
+
+Then run **Draw diagrams on this page**. The picture appears as a collapsed
+artifact line under the block. Expand it to see the picture; it stays expanded
+on that device.
+
+Thymer turns pasted indentation into nested lines. Drawing restores them at two
+spaces per level, so the original indent width is lost.
+
+The 32 types are:
 
 ```text
 actdiag     blockdiag   bpmn        bytefield   c4plantuml  d2          dbml
@@ -57,31 +102,93 @@ rackdiag    seqdiag     structurizr svgbob      symbolator  tikz        umlet
 vega        vegalite    wavedrom    wireviz
 ```
 
-## Limits and known behavior
+Whether a type works depends on the Kroki server. A server can leave out a
+helper, and a helper can be down. The public `diagramsnet` helper returned a
+503 during testing.
 
-* Diagram lines may hold only textual parts: plain text, code, bold, italic,
-  hashtags and links. A line with a mention, reference, date/time tag, or inline
-  icon makes the plugin refuse the whole diagram. The error names that line.
-* Encoded artifact HTML over 512 KiB draws a warning; over 2 MiB the plugin
-  refuses to save it and keeps the old picture. Thymer's own limit is 30 MiB
-  (measured on desktop 1.0.20).
-* Pictures have a white background; dark-mode backgrounds are not supported.
-* There is no math type: write a TikZ diagram for a formula.
-* The block you opened is the only one Save changes, and only on **Save**.
+## Use
+
+| Command | What it does |
+| --- | --- |
+| `Draw diagrams on this page` | Draws every diagram block that has no picture or an outdated one. Failed blocks keep their old picture. |
+| `Edit diagrams on this page` | Opens the diagram panel. |
+
+In the panel, pick a diagram from the list, edit its source and select
+**Preview** or **Save**. **New diagram** starts a block from a small example.
+**Auto-preview** redraws the preview 0.8 seconds after you stop typing, once
+consent is given.
+
+**Save** writes your text into the same block and updates its picture. The panel
+stops and asks when:
+
+- the block changed on the page since you opened it: choose **Reload** or
+  **Overwrite**;
+- the block was deleted: choose **Create new** or **Cancel**;
+- you switch diagram or start a new one with unsaved edits: choose **Discard**
+  or **Stay**.
+
+**Switch to current page** points the panel at the page you have open in another
+panel.
+
+## Privacy
+
+Rendering sends diagram text to a Kroki server. That text leaves your
+end-to-end encrypted workspace. Everything else stays where it is.
+
+The plugin sends a request only when you draw, preview or save, and only to the
+configured server. The first request to a server asks for your consent. **Draw
+diagrams on this page** asks with a confirm dialog, and the panel shows an
+**Allow** and **Decline** banner. The answer **Allow** is remembered per server
+address in `localStorage` (`dg-consent:<origin>`). **Decline** is never stored.
+A server on `localhost` needs no consent.
+
+| Request | When | What it holds |
+| --- | --- | --- |
+| `POST <server>/<type>/svg` | You draw, preview or save | The diagram source below line 1 of the block, as plain text. No credentials and no other page content. |
+
+As with any web request, the server also sees your IP address and the address of
+your Thymer workspace. The public `kroki.io` is a third-party service, so read
+its terms before you send anything private. To keep every diagram on your
+machine, run your own Kroki server and set `custom.krokiUrl`. Rendering offline
+is not supported.
+
+## Known limits
+
+- A diagram line may hold plain text, code, bold, italic, hashtags and links. A
+  line with a mention, reference, date tag or inline icon makes the plugin refuse
+  the whole diagram. The error names the line.
+- A picture over 512 KiB draws a warning. A picture over 2 MiB is not saved, and
+  the old picture stays. Thymer's own limit is 30 MiB (measured on desktop
+  1.0.20).
+- A request that takes longer than 30 seconds fails. **Draw diagrams on this
+  page** retries a block once after a 502, 503 or 504 reply or a network error,
+  and stops queueing new blocks after a 429 reply.
+- Pictures have a white background. Dark mode is not supported.
+- There is no math type. Use TikZ for a formula.
+- If you duplicate a block, run **Draw diagrams on this page** to give the copy
+  its own picture.
+- Only the open block changes on **Save**.
 
 ## Development
 
+Run `npm install`, then:
+
 ```sh
-npm install        # esbuild + chrome-remote-interface (dev only)
-npm test           # unit tests (node:test, no network)
-npm run build      # bundle src/plugin.js to dist/plugin.js
-npm run check:dist # fail if the committed bundle is stale
-npm run test:live  # draw one sample of every type against a real Kroki server
-node test/app.mjs  # end-to-end checks inside the Thymer desktop app (port 9222)
+npm test            # unit tests (node:test, no network); runs check:dist first
+npm run build       # bundle src/plugin.js into dist/plugin.js
+npm run check:dist  # fail if the committed bundle is stale
+npm run test:live   # draw a sample of every type against a real Kroki server
+node test/app.mjs   # end-to-end checks in the Thymer desktop app (port 9222)
 ```
 
-Design: `docs/designs/diagrams-as-code.md`. Research probes: `research/tests/`.
+Node 22.15 or later. Rebuild `dist/plugin.js` in the same commit as any change
+under `src/`. The [design](docs/designs/diagrams-as-code.md) describes the
+modules, and `research/` holds the probes behind it.
+
+`node test/app.mjs` needs the desktop app started with
+`--remote-debugging-port=9222` and closed of other work, because it loads a draft
+plugin and creates a scratch page.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+[MIT](LICENSE).
