@@ -177,6 +177,8 @@ is not supported.
 - There is no math type. Use TikZ for a formula.
 - The source lives in a property of the picture line. Page search does not find
   it, and you edit it only in the panel. Another plugin can read the property.
+  Thymer stored a 4.75 MB source without loss in testing; real diagrams are far
+  smaller.
 - A duplicated picture line keeps its own copy of the source and works on its own.
   If you duplicated a 0.1.0 pair, the copied picture stays a plain picture.
 - A page may hold code blocks that name a Kroki type. The panel does not list
