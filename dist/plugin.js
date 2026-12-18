@@ -513,13 +513,24 @@ ${detail}` : ""}`);
     return [parent === record ? null : parent, line];
   }
   __name(placeAfter, "placeAfter");
+  function commandLineSlot(record, items, guid) {
+    const item = items.find((candidate) => candidate.guid === guid);
+    if (!item) return null;
+    if (items.some((candidate) => candidate.parent_guid === guid)) return { item, keep: true, anchor: { afterGuid: guid } };
+    const isTop = /* @__PURE__ */ __name((candidate) => !candidate.parent_guid || candidate.parent_guid === record.guid, "isTop");
+    const top = isTop(item);
+    const siblings = items.filter((candidate) => top ? isTop(candidate) : candidate.parent_guid === item.parent_guid);
+    const previous = siblings[siblings.findIndex((candidate) => candidate.guid === guid) - 1];
+    return { item, keep: false, anchor: previous ? { afterGuid: previous.guid } : { parentGuid: top ? null : item.parent_guid } };
+  }
+  __name(commandLineSlot, "commandLineSlot");
   async function updatePicture(artifact, type, html, props, sourceHash) {
     await setProps(artifact, { ...props, "dg-hash": null });
     if (!await artifact.updateArtifact({ html, title: type })) throw new Error("could not update the artifact");
     await setProps(artifact, { "dg-hash": sourceHash });
   }
   __name(updatePicture, "updatePicture");
-  function saveDiagram(record, artifact, type, html, code, hash2, { expect, afterGuid, parentGuid } = {}) {
+  function saveDiagram(record, artifact, type, html, code, hash2, { expect, anchor: { afterGuid, parentGuid } = {} } = {}) {
     const save = /* @__PURE__ */ __name(async () => {
       if (!artifact) {
         const items = afterGuid || parentGuid ? await record.getLineItems(false) : [];
@@ -1026,7 +1037,7 @@ First error: ${firstError}`;
       const usable = artifacts.length > 0;
       select.disabled = !usable;
       if (newDiagram) {
-        ({ afterGuid: caretGuid = null, parentGuid: anchorParent = null } = newDiagram);
+        anchor = newDiagram.anchor ?? {};
         enterAuthoring(newDiagram.text);
         newDiagram = null;
       } else if (usable) {
@@ -1101,7 +1112,7 @@ First error: ${firstError}`;
       }
       let saved;
       try {
-        saved = await saveDiagram(record, live2, parsed.type, size.html, text, sourceHash, { afterGuid: caretGuid, parentGuid: anchorParent, ...overwrite ? {} : { expect: openText } });
+        saved = await saveDiagram(record, live2, parsed.type, size.html, text, sourceHash, { anchor, ...overwrite ? {} : { expect: openText } });
       } catch (err) {
         if (err.conflict) {
           showPrompt(
@@ -1160,6 +1171,7 @@ First error: ${firstError}`;
     switchBtn.addEventListener("click", () => {
       const target = otherPanelRecord() ?? (loadFailed ? record : null);
       if (!target || dirty()) return;
+      if (target.guid !== record.guid) newDiagram = null;
       record = target;
       loadDiagrams();
     });
@@ -1179,10 +1191,9 @@ First error: ${firstError}`;
       guardUnsaved(() => loadIndex(index));
       if (dirty()) select.value = String(currentIndex);
     });
-    let caretGuid = null;
-    let anchorParent = null;
+    let anchor = {};
     const remember = /* @__PURE__ */ __name((line) => {
-      if (line && !root.contains(line)) caretGuid = line.getAttribute("data-guid");
+      if (line && !root.contains(line)) anchor = { afterGuid: line.getAttribute("data-guid") };
     }, "remember");
     const onPointer = /* @__PURE__ */ __name((event) => remember(event.composedPath().find((n) => n.nodeType === 1 && n.matches(".listitem[data-guid]"))), "onPointer");
     const onKey = /* @__PURE__ */ __name(() => remember(document.querySelector(".listitem-with-caret[data-guid]")), "onKey");
@@ -1222,10 +1233,13 @@ First error: ${firstError}`;
 
   // src/plugin.js
   var DEFAULT_KROKI_URL = "https://kroki.io";
+  var sameSegments = /* @__PURE__ */ __name((a, b) => JSON.stringify(a) === JSON.stringify(b), "sameSegments");
   var Plugin = class extends AppPlugin {
     static {
       __name(this, "Plugin");
     }
+    unloaded = false;
+    // set by onUnload; a held run or write of the package checks it
     onLoad() {
       const state = {
         activeRecord: null,
@@ -1294,36 +1308,29 @@ First error: ${firstError}`;
         try {
           const live2 = await this.data.getLineItem(lineGuid);
           if (!live2 || live2.type !== "text") return false;
-          if (expected && JSON.stringify(live2.segments) !== JSON.stringify(expected)) return false;
+          if (expected && !sameSegments(live2.segments, expected)) return false;
           return Boolean(await live2.setSegments(text ? [{ type: "text", text }] : []));
         } catch {
           return false;
         }
       }, "write");
-      const consume = /* @__PURE__ */ __name(async (line) => {
+      const removeCommandLine = /* @__PURE__ */ __name(async (line) => {
         const stop = /* @__PURE__ */ __name(() => {
           toast("The line changed; run the command again.");
           return null;
         }, "stop");
         try {
-          const seen = JSON.stringify(line.segments);
-          const { record } = line;
-          const items = await record.getLineItems(false);
-          if (items.some((item) => item.parent_guid === line.guid)) {
-            return await write(line.guid, "", JSON.parse(seen)) ? { afterGuid: line.guid } : stop();
-          }
-          const top = !line.parent_guid || line.parent_guid === record.guid;
-          const siblings = items.filter((item) => top ? !item.parent_guid || item.parent_guid === record.guid : item.parent_guid === line.parent_guid);
-          const at = siblings.findIndex((item) => item.guid === line.guid);
-          if (at < 0) return stop();
-          const anchor = at > 0 ? { afterGuid: siblings[at - 1].guid } : { parentGuid: top ? null : line.parent_guid };
+          const seen = JSON.parse(JSON.stringify(line.segments));
+          const slot = commandLineSlot(line.record, await line.record.getLineItems(false), line.guid);
+          if (!slot) return stop();
+          if (slot.keep) return await write(line.guid, "", seen) ? slot.anchor : stop();
           const live2 = await this.data.getLineItem(line.guid);
-          if (this.unloaded || !live2 || JSON.stringify(live2.segments) !== seen) return stop();
-          return await live2.delete() ? anchor : stop();
+          if (this.unloaded || !live2 || !sameSegments(live2.segments, seen)) return stop();
+          return await live2.delete() ? slot.anchor : stop();
         } catch {
           return stop();
         }
-      }, "consume");
+      }, "removeCommandLine");
       const lineCommands = createLineCommands({
         events: this.events,
         ui: this.ui,
@@ -1343,18 +1350,18 @@ First error: ${firstError}`;
           toast(`Unknown diagram type "${type}". Use !diagram or !diagram <type>, for example !diagram mermaid.`);
           return;
         }
-        const anchor = await consume(line);
+        const anchor = await removeCommandLine(line);
         if (!anchor || this.unloaded) return;
         try {
           await openEditor(line.record, { text: type ? `${type}
-` : STARTER, ...anchor });
+` : STARTER, anchor });
         } catch (err) {
           toast(`Could not open the diagram editor: ${err.message}`);
         }
       });
       register2("diagram-draw", "draw the diagrams of this page", async (_args, line) => {
         if (this.unloaded) return;
-        if (!await consume(line) || this.unloaded) return;
+        if (!await removeCommandLine(line) || this.unloaded) return;
         refreshConfig();
         try {
           await drawPage(line.record, state.krokiUrl, this.ui, consentFn);

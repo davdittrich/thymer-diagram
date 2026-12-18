@@ -1698,7 +1698,7 @@ test('Save of a command diagram goes after its afterGuid, not after the caret th
   const lines = ['l1', 'l2', 'l3'].map((g) => makeItem(g, 'text', { segments: textSegs(g), record }));
   record.items.push(...lines);
   caretLine = noteLine('l3'); // the caret line when the panel opens
-  setup({ record, consent: true, newDiagram: { text: 'mermaid\ngraph LR\n  A --> B', afterGuid: 'l1' } });
+  setup({ record, consent: true, newDiagram: { text: 'mermaid\ngraph LR\n  A --> B', anchor: { afterGuid: 'l1' } } });
   await settle();
 
   fire(grab().saveBtn, 'click');
@@ -1711,7 +1711,7 @@ test('Save of a command diagram with a parentGuid goes first under that parent',
   const parent = makeItem('p', 'text', { segments: textSegs('p'), record });
   const child = makeItem('c', 'text', { segments: textSegs('c'), parent_guid: 'p', record });
   record.items.push(parent, child);
-  setup({ record, consent: true, newDiagram: { text: 'mermaid\ngraph LR\n  A --> B', parentGuid: 'p' } });
+  setup({ record, consent: true, newDiagram: { text: 'mermaid\ngraph LR\n  A --> B', anchor: { parentGuid: 'p' } } });
   await settle();
 
   fire(grab().saveBtn, 'click');
@@ -1725,11 +1725,65 @@ test('a note line the user points at after the panel opens still wins over the c
   const record = makeRecord();
   const lines = ['l1', 'l2'].map((g) => makeItem(g, 'text', { segments: textSegs(g), record }));
   record.items.push(...lines);
-  setup({ record, consent: true, newDiagram: { text: 'mermaid\ngraph LR\n  A --> B', afterGuid: 'l1' } });
+  setup({ record, consent: true, newDiagram: { text: 'mermaid\ngraph LR\n  A --> B', anchor: { afterGuid: 'l1' } } });
   await settle();
 
   caretIn('l2');
   fire(grab().saveBtn, 'click');
   await settle();
   assert.equal(record.items.indexOf(artifacts(record)[0]), record.items.indexOf(lines[1]) + 1);
+});
+
+test('a parent anchor from the command does not survive the user pointing at a line that is then gone', async () => {
+  const record = makeRecord();
+  const parent = makeItem('p', 'text', { segments: textSegs('p'), record });
+  const child = makeItem('c', 'text', { segments: textSegs('c'), parent_guid: 'p', record });
+  record.items.push(parent, child);
+  setup({ record, consent: true, newDiagram: { text: 'mermaid\ngraph LR\n  A --> B', anchor: { parentGuid: 'p' } } });
+  await settle();
+
+  caretIn('gone'); // the user clicked a line that has since been deleted
+  fire(grab().saveBtn, 'click');
+  await settle();
+  const art = artifacts(record)[0];
+  assert.equal(art.parent_guid, null, 'the old parent no longer applies');
+  assert.equal(record.items.indexOf(art), 0, 'Save goes to the top of the page');
+});
+
+test('Switch after a failed first read opens the other page without the command text or its anchor', async () => {
+  const record = makeRecord();
+  record.getLineItems = async () => { throw new Error('list failed'); };
+  const { panel, ui } = setup({ record, consent: true, newDiagram: { text: 'mermaid\n', anchor: { afterGuid: 'l1' } } });
+  await settle();
+
+  const other = makeRecord();
+  other.guid = 'rec2';
+  other.items.push(makeItem('l1', 'text', { segments: textSegs('l1'), record: other }));
+  ui.getPanels = () => [panel, { getActiveRecord: () => other }];
+  fire(grab().switchBtn, 'click');
+  await settle();
+  assert.notEqual(grab().textarea.value, 'mermaid\n', 'the command text belongs to the first page');
+
+  fire(grab().saveBtn, 'click');
+  await settle();
+  assert.deepEqual(other.calls.creates.map((c) => [c.parent, c.after]), [[null, null]], 'a guid of the first page anchors nothing here');
+});
+
+test('Switch to the same page after a failed first read keeps the command text and its anchor', async () => {
+  const record = makeRecord();
+  record.items.push(makeItem('l1', 'text', { segments: textSegs('l1'), record }));
+  const read = record.getLineItems;
+  let fail = true;
+  record.getLineItems = async (...a) => { if (fail) throw new Error('list failed'); return read(...a); };
+  const { panel, ui } = setup({ record, consent: true, newDiagram: { text: 'mermaid\ngraph LR\n  A --> B', anchor: { afterGuid: 'l1' } } });
+  await settle();
+
+  fail = false;
+  ui.getPanels = () => [panel, { getActiveRecord: () => record }];
+  fire(grab().switchBtn, 'click');
+  await settle();
+  assert.equal(grab().textarea.value, 'mermaid\ngraph LR\n  A --> B');
+  fire(grab().saveBtn, 'click');
+  await settle();
+  assert.deepEqual(record.calls.creates.map((c) => [c.parent, c.after]), [[null, 'l1']]);
 });

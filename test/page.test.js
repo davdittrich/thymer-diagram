@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { diagrams, picture, diagramArtifacts, removeBlock, saveDiagram, adopt } from '../src/page.js';
+import { diagrams, picture, diagramArtifacts, removeBlock, saveDiagram, adopt, commandLineSlot } from '../src/page.js';
 import { hash } from '../src/source.js';
 import { makeRecord, makeItem, makeBlock, textSegs } from './fake-thymer.js';
 function mermaidBlock(record, { guid = 'blk1', parent_guid = null } = {}) {
@@ -211,11 +211,11 @@ test('saveDiagram() afterGuid puts a new artifact after that line, under its par
   const nested = makeItem('n1', 'text', { segments: textSegs('item'), parent_guid: 'wrap', record });
   record.items.push(first, wrap, nested, makeItem('last', 'text', { segments: textSegs('end'), record }));
 
-  const flat = await saveDiagram(record, null, 'dot', '<img>', 'dot\na->b', 'h1', { afterGuid: 'l1' });
+  const flat = await saveDiagram(record, null, 'dot', '<img>', 'dot\na->b', 'h1', { anchor: { afterGuid: 'l1' } });
   assert.equal(flat.parent_guid, null);
   assert.ok(sitsAfter(record, flat, first));
 
-  const inner = await saveDiagram(record, null, 'dot', '<img>', 'dot\nb->c', 'h2', { afterGuid: 'n1' });
+  const inner = await saveDiagram(record, null, 'dot', '<img>', 'dot\nb->c', 'h2', { anchor: { afterGuid: 'n1' } });
   assert.equal(inner.parent_guid, 'wrap');
   assert.ok(sitsAfter(record, inner, nested));
 });
@@ -223,9 +223,36 @@ test('saveDiagram() afterGuid puts a new artifact after that line, under its par
 test('saveDiagram() afterGuid that is not on the page falls back to the top', async () => {
   const record = makeRecord();
   record.items.push(makeItem('l1', 'text', { segments: textSegs('first'), record }));
-  const art = await saveDiagram(record, null, 'dot', '<img>', 'dot\na->b', 'h1', { afterGuid: 'gone' });
+  const art = await saveDiagram(record, null, 'dot', '<img>', 'dot\na->b', 'h1', { anchor: { afterGuid: 'gone' } });
   assert.equal(art.parent_guid, null);
   assert.deepEqual(record.calls.creates.map((c) => [c.parent, c.after]), [[null, null]]);
+});
+
+test('commandLineSlot() gives the slot of a command line from the page items', () => {
+  const record = makeRecord();
+  const at = (guid, parent_guid = null) => makeItem(guid, 'text', { segments: textSegs(guid), parent_guid, record });
+  const top = at('top');
+  const cmdTop = at('cmd-top');
+  const first = at('first');
+  const P = at('P');
+  const firstKid = at('cmd-first', 'P');
+  const laterKid = at('cmd-later', 'P');
+  const inRec = at('in-rec', 'rec1'); // a parent_guid equal to the record is the top level
+  const parent = at('cmd-parent');
+  const kid = at('kid', 'cmd-parent');
+  const items = [first, cmdTop, P, firstKid, at('mid', 'P'), laterKid, inRec, parent, kid, top];
+
+  const slot = (guid) => commandLineSlot(record, items, guid);
+  assert.deepEqual(slot('first').anchor, { parentGuid: null }, 'first on the page: top');
+  assert.equal(slot('first').keep, false);
+  assert.equal(slot('first').item, first);
+  assert.deepEqual(slot('cmd-top').anchor, { afterGuid: 'first' }, 'after the previous top-level line');
+  assert.deepEqual(slot('cmd-first').anchor, { parentGuid: 'P' }, 'first child: first under its parent');
+  assert.deepEqual(slot('cmd-later').anchor, { afterGuid: 'mid' }, 'later child: after the previous sibling');
+  assert.deepEqual(slot('in-rec').anchor, { afterGuid: 'P' }, 'a top-level line with parent_guid = record');
+  assert.equal(slot('cmd-parent').keep, true, 'a line with children is cleared, not deleted');
+  assert.deepEqual(slot('cmd-parent').anchor, { afterGuid: 'cmd-parent' });
+  assert.equal(slot('gone'), null);
 });
 
 test('saveDiagram() deletes a new artifact when setting properties fails or throws', async () => {
@@ -508,7 +535,7 @@ test('saveDiagram() parentGuid puts a new artifact first under that parent', asy
   const wrap = makeItem('wrap', 'text', { segments: textSegs('list'), record });
   const nested = makeItem('n1', 'text', { segments: textSegs('item'), parent_guid: 'wrap', record });
   record.items.push(wrap, nested);
-  const art = await saveDiagram(record, null, 'dot', '<img>', 'dot\na->b', 'h1', { parentGuid: 'wrap' });
+  const art = await saveDiagram(record, null, 'dot', '<img>', 'dot\na->b', 'h1', { anchor: { parentGuid: 'wrap' } });
   assert.equal(art.parent_guid, 'wrap');
   assert.deepEqual(record.calls.creates.map((c) => [c.parent, c.after]), [['wrap', null]]);
   assert.ok(sitsAfter(record, art, wrap));
@@ -519,7 +546,7 @@ test('saveDiagram() afterGuid on the page wins over parentGuid', async () => {
   const wrap = makeItem('wrap', 'text', { segments: textSegs('list'), record });
   const first = makeItem('l1', 'text', { segments: textSegs('first'), record });
   record.items.push(wrap, first);
-  const art = await saveDiagram(record, null, 'dot', '<img>', 'dot\na->b', 'h1', { afterGuid: 'l1', parentGuid: 'wrap' });
+  const art = await saveDiagram(record, null, 'dot', '<img>', 'dot\na->b', 'h1', { anchor: { afterGuid: 'l1', parentGuid: 'wrap' } });
   assert.equal(art.parent_guid, null);
   assert.ok(sitsAfter(record, art, first));
 });
@@ -528,9 +555,9 @@ test('saveDiagram() parentGuid is used when afterGuid is gone, and the top when 
   const record = makeRecord();
   const wrap = makeItem('wrap', 'text', { segments: textSegs('list'), record });
   record.items.push(wrap);
-  const under = await saveDiagram(record, null, 'dot', '<img>', 'dot\na->b', 'h1', { afterGuid: 'gone', parentGuid: 'wrap' });
+  const under = await saveDiagram(record, null, 'dot', '<img>', 'dot\na->b', 'h1', { anchor: { afterGuid: 'gone', parentGuid: 'wrap' } });
   assert.equal(under.parent_guid, 'wrap');
-  const top = await saveDiagram(record, null, 'dot', '<img>', 'dot\nb->c', 'h2', { afterGuid: 'gone', parentGuid: 'gone too' });
+  const top = await saveDiagram(record, null, 'dot', '<img>', 'dot\nb->c', 'h2', { anchor: { afterGuid: 'gone', parentGuid: 'gone too' } });
   assert.equal(top.parent_guid, null);
   assert.equal(record.items[0], top);
 });

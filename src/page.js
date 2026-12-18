@@ -84,6 +84,20 @@ async function placeAfter(record, line) {
   return [parent === record ? null : parent, line];
 }
 
+// Where the diagram of a removed command line goes, read from the page items: null when the line is gone.
+// keep: the line has children and Thymer refuses to delete a parent, so the caller clears it and it stays.
+// anchor: { afterGuid } after that line or its previous sibling, else { parentGuid } first under the parent (null = top of page).
+export function commandLineSlot(record, items, guid) {
+  const item = items.find((candidate) => candidate.guid === guid);
+  if (!item) return null;
+  if (items.some((candidate) => candidate.parent_guid === guid)) return { item, keep: true, anchor: { afterGuid: guid } };
+  const isTop = (candidate) => !candidate.parent_guid || candidate.parent_guid === record.guid;
+  const top = isTop(item);
+  const siblings = items.filter((candidate) => (top ? isTop(candidate) : candidate.parent_guid === item.parent_guid));
+  const previous = siblings[siblings.findIndex((candidate) => candidate.guid === guid) - 1];
+  return { item, keep: false, anchor: previous ? { afterGuid: previous.guid } : { parentGuid: top ? null : item.parent_guid } };
+}
+
 // Writes props with a null hash, replaces the picture, then sets the hash: a failure in between leaves the picture marked outdated.
 async function updatePicture(artifact, type, html, props, sourceHash) {
   await setProps(artifact, { ...props, 'dg-hash': null });
@@ -94,8 +108,8 @@ async function updatePicture(artifact, type, html, props, sourceHash) {
 // Saves a v2 artifact: code first with a null hash, so any later failure leaves the
 // user's code stored and the picture marked outdated. expect (a string) turns a
 // changed live dg-code into an error with err.conflict = true. A new diagram goes after the
-// line afterGuid names; else first under the line parentGuid names; else at the top of the page.
-export function saveDiagram(record, artifact, type, html, code, hash, { expect, afterGuid, parentGuid } = {}) {
+// line anchor.afterGuid names; else first under the line anchor.parentGuid names; else at the top of the page.
+export function saveDiagram(record, artifact, type, html, code, hash, { expect, anchor: { afterGuid, parentGuid } = {} } = {}) {
   const save = async () => {
     if (!artifact) {
       const items = afterGuid || parentGuid ? await record.getLineItems(false) : [];

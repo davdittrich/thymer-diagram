@@ -1,13 +1,19 @@
 import { createLineCommands } from 'thymer-line-commands';
 import panelCss from './panel.css';
 import { drawPage } from './draw.js';
+import { commandLineSlot } from './page.js';
 import { mountPanel, STARTER } from './panel.js';
 import { hasConsent, rememberConsent } from './consent.js';
 import { TITLE, TYPES } from './source.js';
 
 const DEFAULT_KROKI_URL = 'https://kroki.io';
 
+// Two segment lists are the same text when they serialize alike.
+const sameSegments = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
 export class Plugin extends AppPlugin {
+  unloaded = false; // set by onUnload; a held run or write of the package checks it
+
   onLoad() {
     const state = {
       activeRecord: null,
@@ -92,7 +98,7 @@ export class Plugin extends AppPlugin {
         const live = await this.data.getLineItem(lineGuid);
         if (!live || live.type !== 'text') return false;
         // expected: the segments the caller read; a line edited since then stays as the user left it.
-        if (expected && JSON.stringify(live.segments) !== JSON.stringify(expected)) return false;
+        if (expected && !sameSegments(live.segments, expected)) return false;
         return Boolean(await live.setSegments(text ? [{ type: 'text', text }] : []));
       } catch {
         return false;
@@ -100,29 +106,22 @@ export class Plugin extends AppPlugin {
     };
 
     // Removes the command line (a line with children is cleared: Thymer refuses to delete a parent) and returns
-    // where its diagram goes, or null with a toast. Reads the page once (getLineItems): the line items of this
-    // Thymer build have no getChildren, and the children and the siblings both follow from parent_guid.
-    const consume = async (line) => {
+    // where its diagram goes, or null with a toast. page.js owns the slot rule; the page items are snapshots,
+    // so a delete re-reads the line to catch one that vanished or changed since.
+    const removeCommandLine = async (line) => {
       const stop = () => {
         toast('The line changed; run the command again.');
         return null;
       };
       try {
-        const seen = JSON.stringify(line.segments); // a copy: Thymer may edit the segments in place
-        const { record } = line;
-        const items = await record.getLineItems(false);
-        if (items.some((item) => item.parent_guid === line.guid)) {
-          return (await write(line.guid, '', JSON.parse(seen))) ? { afterGuid: line.guid } : stop();
-        }
-        const top = !line.parent_guid || line.parent_guid === record.guid;
-        const siblings = items.filter((item) => (top ? !item.parent_guid || item.parent_guid === record.guid : item.parent_guid === line.parent_guid));
-        const at = siblings.findIndex((item) => item.guid === line.guid);
-        if (at < 0) return stop();
-        const anchor = at > 0 ? { afterGuid: siblings[at - 1].guid } : { parentGuid: top ? null : line.parent_guid };
+        const seen = JSON.parse(JSON.stringify(line.segments)); // a copy: Thymer may edit the segments in place
+        const slot = commandLineSlot(line.record, await line.record.getLineItems(false), line.guid);
+        if (!slot) return stop();
+        if (slot.keep) return (await write(line.guid, '', seen)) ? slot.anchor : stop();
         // The user may have typed since the Enter: delete only a line that still reads as run saw it.
         const live = await this.data.getLineItem(line.guid);
-        if (this.unloaded || !live || JSON.stringify(live.segments) !== seen) return stop();
-        return (await live.delete()) ? anchor : stop();
+        if (this.unloaded || !live || !sameSegments(live.segments, seen)) return stop();
+        return (await live.delete()) ? slot.anchor : stop();
       } catch {
         return stop();
       }
@@ -149,10 +148,10 @@ export class Plugin extends AppPlugin {
         toast(`Unknown diagram type "${type}". Use !diagram or !diagram <type>, for example !diagram mermaid.`);
         return;
       }
-      const anchor = await consume(line);
+      const anchor = await removeCommandLine(line);
       if (!anchor || this.unloaded) return;
       try {
-        await openEditor(line.record, { text: type ? `${type}\n` : STARTER, ...anchor });
+        await openEditor(line.record, { text: type ? `${type}\n` : STARTER, anchor });
       } catch (err) {
         toast(`Could not open the diagram editor: ${err.message}`);
       }
@@ -160,7 +159,7 @@ export class Plugin extends AppPlugin {
 
     register('diagram-draw', 'draw the diagrams of this page', async (_args, line) => {
       if (this.unloaded) return;
-      if (!(await consume(line)) || this.unloaded) return;
+      if (!(await removeCommandLine(line)) || this.unloaded) return;
       refreshConfig();
       try {
         await drawPage(line.record, state.krokiUrl, this.ui, consentFn);

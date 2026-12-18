@@ -72,7 +72,7 @@ export function mountPanel(panel, state) {
   // Both fixed at mount: state is shared by every panel and changes under this one.
   let record = state.activeRecord;
   const krokiUrl = state.krokiUrl;
-  // A line command hands over the diagram to start from, and where it goes. Taken once: a later panel gets none.
+  // A line command hands over { text, anchor }: the diagram to start from, and where it goes. Taken once: a later panel gets none.
   let newDiagram = state.newDiagram ?? null;
   state.newDiagram = null;
 
@@ -322,7 +322,7 @@ export function mountPanel(panel, state) {
     select.disabled = !usable;
     if (newDiagram) {
       // Authoring, not #1: nothing is drawn before the user acts, and Save lands where the command line was.
-      ({ afterGuid: caretGuid = null, parentGuid: anchorParent = null } = newDiagram);
+      anchor = newDiagram.anchor ?? {};
       enterAuthoring(newDiagram.text);
       newDiagram = null;
     } else if (usable) {
@@ -388,7 +388,7 @@ export function mountPanel(panel, state) {
     let saved;
     try {
       // expect turns an edit made elsewhere since this diagram was opened into err.conflict.
-      saved = await saveDiagram(record, live, parsed.type, size.html, text, sourceHash, { afterGuid: caretGuid, parentGuid: anchorParent, ...(overwrite ? {} : { expect: openText }) });
+      saved = await saveDiagram(record, live, parsed.type, size.html, text, sourceHash, { anchor, ...(overwrite ? {} : { expect: openText }) });
     } catch (err) {
       if (err.conflict) {
         showPrompt('The diagram changed outside the panel.', 'Reload', 'Overwrite',
@@ -445,6 +445,7 @@ export function mountPanel(panel, state) {
   switchBtn.addEventListener('click', () => {
     const target = otherPanelRecord() ?? (loadFailed ? record : null);
     if (!target || dirty()) return;
+    if (target.guid !== record.guid) newDiagram = null; // its anchor and text belong to the first page
     record = target;
     loadDiagrams();
   });
@@ -468,10 +469,9 @@ export function mountPanel(panel, state) {
   // Thymer has no caret API and draws its own caret (the browser selection stays empty). The panel steals
   // focus, so remember the last note line the user pointed at or typed in. A note line is
   // .listitem[data-guid]; Thymer marks the one that holds the caret with .listitem-with-caret.
-  // A new diagram is saved after that line.
-  let caretGuid = null;
-  let anchorParent = null; // the parent a command line sat first under: where Save goes when caretGuid is gone
-  const remember = (line) => { if (line && !root.contains(line)) caretGuid = line.getAttribute('data-guid'); };
+  // A new diagram is saved after that line; a pointed line replaces the whole anchor, so a command's parent never outlives it.
+  let anchor = {}; // { afterGuid, parentGuid }: where Save puts a new diagram
+  const remember = (line) => { if (line && !root.contains(line)) anchor = { afterGuid: line.getAttribute('data-guid') }; };
   const onPointer = (event) => remember(event.composedPath().find((n) => n.nodeType === 1 && n.matches('.listitem[data-guid]')));
   const onKey = () => remember(document.querySelector('.listitem-with-caret[data-guid]'));
   document.addEventListener('pointerdown', onPointer, true);

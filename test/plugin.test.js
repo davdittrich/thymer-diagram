@@ -477,16 +477,34 @@ test('!diagram-draw with a line that changed draws nothing', async () => {
   assert.ok(guids(record).includes('cmd'));
 });
 
+test('!diagram tells the user when the editor panel cannot open, after the line is gone', async () => {
+  const record = makeRecord();
+  const cmd = addLine(record, 'cmd', '!diagram dot');
+  const { run, ui, panels } = await boot({ record });
+  ui.createPanel = async () => { throw new Error('no panel'); };
+  await run('diagram', 'dot', cmd);
+  assert.equal(panels.length, 0);
+  assert.equal(ui.toasts.at(-1).message, 'Could not open the diagram editor: no panel');
+  assert.deepEqual(guids(record), []);
+});
+
+test('the plugin declares unloaded as false until onUnload runs', async () => {
+  installGlobals();
+  const { Plugin } = await loadPlugin();
+  const plugin = new Plugin();
+  assert.equal(plugin.unloaded, false);
+});
+
 test('!diagram-draw tells the user when the page read fails after the line is gone', async () => {
   const record = makeRecord();
   addLine(record, 'P', 'parent');
   const cmd = addLine(record, 'cmd', '!diagram-draw', 'P');
   const { run, ui } = await boot({ record });
   const read = record.getLineItems;
-  let reads = 0; // the first read is consume's; the page read of drawPage fails
+  let reads = 0; // the first read is removeCommandLine's; the page read of drawPage fails
   record.getLineItems = async (...a) => { if (reads++) throw new Error('read failed'); return read(...a); };
   await run('diagram-draw', '', cmd);
-  assert.match(ui.toasts.at(-1).message, /read failed/);
+  assert.match(ui.toasts.at(-1).message, /^Draw failed: read failed/);
 });
 
 test('write refuses a changed line, a missing line and a non-text line, and writes an unchanged one', async () => {
