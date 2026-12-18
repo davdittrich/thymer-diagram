@@ -347,6 +347,31 @@ If rendering fails, the existing picture and old `dg-hash` stay untouched.
 If saving the picture fails, a changed picture never keeps a current `dg-hash`,
 so the draw command sees it as outdated.
 
+### Line commands
+
+A note line that starts with `!` runs a command when the user presses Enter.
+The bundled `thymer-line-commands` package reads the line and calls the plugin.
+Only `src/plugin.js` writes or deletes the command line.
+
+* `!diagram [type]` opens the editor. With a type, the editor starts with that
+  type on line 1. With no type, it starts with the Mermaid starter. An unknown
+  type shows a toast and keeps the line.
+* `!diagram-draw` draws the diagrams on the page, as the Draw command does.
+
+The plugin removes the command line first. A line with no children is deleted. A line with
+children is cleared, because Thymer does not delete a parent. The cleared line
+stays on the page.
+
+The new diagram goes where the command line was. It goes after the previous
+sibling of the command line. With no previous sibling, it goes first under the
+parent, or at the top of the page. After a cleared line, it goes after that
+line.
+
+If the user edits the command line after Enter, the plugin leaves the line as
+the user wrote it. It shows the toast "The line changed; run the command again."
+
+Before Save, a click on another note line moves the target to after that line.
+
 ## Alternatives Considered
 
 ### Draw on the device with downloaded engines
