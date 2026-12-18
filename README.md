@@ -24,7 +24,7 @@ as the picture.
 It runs in the Thymer desktop app (tested with 1.0.20). With version 0.3.0 the
 line commands, the editor panel and the consent banner were also checked in the
 web app. The mobile app is not tested.
-Plugin ID: `davdittrich.diagrams-as-code`. Version: 0.3.0.
+Plugin ID: `davdittrich.diagrams-as-code`. Version: 0.3.1.
 License: [MIT](LICENSE).
 
 ## Requirements

@@ -2,7 +2,7 @@
   "id": "davdittrich.diagrams-as-code",
   "name": "Diagrams as Code",
   "author": "davdittrich",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "type": "global",
   "description": "Draw diagrams with Kroki (Mermaid, PlantUML, D2, Graphviz and 28 more). One collapsed picture line per diagram; the source stays hidden and opens in a side panel.",
   "homepage": "https://github.com/davdittrich/thymer-diagram",
