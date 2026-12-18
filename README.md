@@ -119,6 +119,25 @@ helper, and a helper can be down. The public `diagramsnet` helper returned a
 | `Draw diagrams on this page` | Converts each diagram code block into a picture line and deletes the block. Redraws a picture whose source changed. Failed diagrams keep their old picture. |
 | `Edit diagrams on this page` | Opens the diagram panel. |
 
+### Line commands
+
+Type a command on its own line in a note and press Enter. The line must hold
+only the command. A lone `!` plus Enter lists every line command of every
+plugin that uses the shared protocol.
+
+| Line command | What it does |
+| --- | --- |
+| `!diagram` | Opens the panel with the Mermaid example. |
+| `!diagram TYPE` | Opens the panel with `TYPE` on its first line, for example `!diagram d2`. `TYPE` is any Kroki type the plugin lists; case does not matter. An unknown type leaves the line as it is and shows the valid form, so you can fix it and press Enter again. |
+| `!diagram-draw` | Runs **Draw diagrams on this page** for this page. |
+
+The command line goes away when the command runs. If the line has indented
+lines under it, Thymer cannot delete it, so the plugin empties it instead. The
+new diagram lands where the command line was. Nothing is drawn or sent to a
+Kroki server until you edit the text or select **Preview** or **Save**. If you edit the line
+between the Enter and the change, the plugin leaves it alone and asks you to
+run the command again.
+
 In the panel, pick a diagram from the list, edit its source and select
 **Preview** or **Save**. **New diagram** starts a block from a small example.
 **Auto-preview** redraws the preview 0.8 seconds after you stop typing, once

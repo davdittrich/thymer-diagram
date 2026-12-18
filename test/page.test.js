@@ -502,3 +502,35 @@ test('two adopt() calls for one block leave one artifact', async () => {
   assert.equal(record.items.filter((i) => i.type === 'artifact').length, 1);
   assert.equal(record.items.length, 1);
 });
+
+test('saveDiagram() parentGuid puts a new artifact first under that parent', async () => {
+  const record = makeRecord();
+  const wrap = makeItem('wrap', 'text', { segments: textSegs('list'), record });
+  const nested = makeItem('n1', 'text', { segments: textSegs('item'), parent_guid: 'wrap', record });
+  record.items.push(wrap, nested);
+  const art = await saveDiagram(record, null, 'dot', '<img>', 'dot\na->b', 'h1', { parentGuid: 'wrap' });
+  assert.equal(art.parent_guid, 'wrap');
+  assert.deepEqual(record.calls.creates.map((c) => [c.parent, c.after]), [['wrap', null]]);
+  assert.ok(sitsAfter(record, art, wrap));
+});
+
+test('saveDiagram() afterGuid on the page wins over parentGuid', async () => {
+  const record = makeRecord();
+  const wrap = makeItem('wrap', 'text', { segments: textSegs('list'), record });
+  const first = makeItem('l1', 'text', { segments: textSegs('first'), record });
+  record.items.push(wrap, first);
+  const art = await saveDiagram(record, null, 'dot', '<img>', 'dot\na->b', 'h1', { afterGuid: 'l1', parentGuid: 'wrap' });
+  assert.equal(art.parent_guid, null);
+  assert.ok(sitsAfter(record, art, first));
+});
+
+test('saveDiagram() parentGuid is used when afterGuid is gone, and the top when both are gone', async () => {
+  const record = makeRecord();
+  const wrap = makeItem('wrap', 'text', { segments: textSegs('list'), record });
+  record.items.push(wrap);
+  const under = await saveDiagram(record, null, 'dot', '<img>', 'dot\na->b', 'h1', { afterGuid: 'gone', parentGuid: 'wrap' });
+  assert.equal(under.parent_guid, 'wrap');
+  const top = await saveDiagram(record, null, 'dot', '<img>', 'dot\nb->c', 'h2', { afterGuid: 'gone', parentGuid: 'gone too' });
+  assert.equal(top.parent_guid, null);
+  assert.equal(record.items[0], top);
+});

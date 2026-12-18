@@ -4,7 +4,7 @@ import { diagrams, diagramArtifacts, saveDiagram, codeOf } from './page.js';
 import { hasConsent, rememberConsent } from './consent.js';
 
 const AUTO_PREVIEW_MS = 800;
-const STARTER = 'mermaid\ngraph LR\n  A --> B';
+export const STARTER = 'mermaid\ngraph LR\n  A --> B';
 
 // Mounts the diagram editor into a Thymer side panel.
 export function mountPanel(panel, state) {
@@ -72,6 +72,9 @@ export function mountPanel(panel, state) {
   // Both fixed at mount: state is shared by every panel and changes under this one.
   let record = state.activeRecord;
   const krokiUrl = state.krokiUrl;
+  // A line command hands over the diagram to start from, and where it goes. Taken once: a later panel gets none.
+  let newDiagram = state.newDiagram ?? null;
+  state.newDiagram = null;
 
   let artifacts = [];
   let currentIndex = -1;
@@ -259,7 +262,7 @@ export function mountPanel(panel, state) {
   }
 
   // Authoring mode: the panel creates a brand-new artifact on Save.
-  function enterAuthoring() {
+  function enterAuthoring(text = STARTER) {
     view += 1;
     abortInflight();
     clearTimeout(debounceTimer);
@@ -269,7 +272,7 @@ export function mountPanel(panel, state) {
     currentArtifact = null;
     currentIndex = -1;
     select.value = '';
-    setEditor(STARTER, null);
+    setEditor(text, null);
     clearError();
     setEditingEnabled(true);
     updateSwitchState();
@@ -317,7 +320,12 @@ export function mountPanel(panel, state) {
     loadFailed = false;
     const usable = artifacts.length > 0;
     select.disabled = !usable;
-    if (usable) {
+    if (newDiagram) {
+      // Authoring, not #1: nothing is drawn before the user acts, and Save lands where the command line was.
+      ({ afterGuid: caretGuid = null, parentGuid: anchorParent = null } = newDiagram);
+      enterAuthoring(newDiagram.text);
+      newDiagram = null;
+    } else if (usable) {
       await loadIndex(0); // auto-select #1
     } else {
       enterAuthoring(); // 0 diagrams: offer the starter source right away
@@ -380,7 +388,7 @@ export function mountPanel(panel, state) {
     let saved;
     try {
       // expect turns an edit made elsewhere since this diagram was opened into err.conflict.
-      saved = await saveDiagram(record, live, parsed.type, size.html, text, sourceHash, { afterGuid: caretGuid, ...(overwrite ? {} : { expect: openText }) });
+      saved = await saveDiagram(record, live, parsed.type, size.html, text, sourceHash, { afterGuid: caretGuid, parentGuid: anchorParent, ...(overwrite ? {} : { expect: openText }) });
     } catch (err) {
       if (err.conflict) {
         showPrompt('The diagram changed outside the panel.', 'Reload', 'Overwrite',
@@ -462,6 +470,7 @@ export function mountPanel(panel, state) {
   // .listitem[data-guid]; Thymer marks the one that holds the caret with .listitem-with-caret.
   // A new diagram is saved after that line.
   let caretGuid = null;
+  let anchorParent = null; // the parent a command line sat first under: where Save goes when caretGuid is gone
   const remember = (line) => { if (line && !root.contains(line)) caretGuid = line.getAttribute('data-guid'); };
   const onPointer = (event) => remember(event.composedPath().find((n) => n.nodeType === 1 && n.matches('.listitem[data-guid]')));
   const onKey = () => remember(document.querySelector('.listitem-with-caret[data-guid]'));

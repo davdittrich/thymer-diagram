@@ -24,6 +24,219 @@ var plugins = (() => {
     Plugin: () => Plugin
   });
 
+  // node_modules/thymer-line-commands/linecommands.js
+  var VERSION = 2;
+  var registry = /* @__PURE__ */ __name(() => (
+    /** @type {Registry} */
+    /** @type {any} */
+    globalThis[Symbol.for("thymer.lineCommands")]
+  ), "registry");
+  var LINE = /^!(?:([a-z][a-z0-9-]*)(?: (.*))?)?$/;
+  var NAME = /^[a-z][a-z0-9-]*$/;
+  var NOT_TYPED = /* @__PURE__ */ new Set(["transclusion", "ref", "query", "image", "file", "media", "artifact", "table", "table-row", "table-cell", "app", "gplugin", "document", "error"]);
+  var CLAIM_MS = 1e4;
+  function parse(segments) {
+    if (!Array.isArray(segments)) return null;
+    let text = "";
+    for (const s of segments) {
+      if (s?.type !== "text") return null;
+      text += String(s.text ?? "");
+    }
+    const m = LINE.exec(text);
+    return m ? { name: m[1] ?? null, args: (m[2] ?? "").trim() } : null;
+  }
+  __name(parse, "parse");
+  var live = /* @__PURE__ */ __name((reg, c, asker) => Boolean(c && !c.gone && reg.copies.get(c.plugin) === c && c.workspace === asker.workspace), "live");
+  function prune(claimed, now) {
+    for (const [guid, end] of claimed) {
+      if (end === Infinity) continue;
+      if (now - end > CLAIM_MS) claimed.delete(guid);
+      else break;
+    }
+  }
+  __name(prune, "prune");
+  async function handle(ev, copy) {
+    const reg = registry();
+    const guid = ev.lineItemGuid;
+    if (!ev.source?.isLocal || !guid || !live(reg, copy, copy)) return;
+    const e = (
+      /** @type {any} */
+      ev
+    );
+    if (e.type != null && NOT_TYPED.has(e.type)) return;
+    prune(reg.claimed, performance.now());
+    if (reg.claimed.has(guid)) return;
+    reg.claimed.set(guid, Infinity);
+    try {
+      const at = e.afterGuid ?? e.parentGuid;
+      if (!at) return;
+      for (const c of reg.copies.values()) {
+        if (!c.isHidden || !live(reg, c, copy)) continue;
+        try {
+          if (c.isHidden(ev.collectionGuid ?? null)) return;
+        } catch {
+        }
+      }
+      const line = await copy.data.getLineItem(at);
+      await reg.handler?.act(
+        ev,
+        /** @type {PluginLineItem} */
+        line,
+        copy
+      );
+    } finally {
+      reg.claimed.set(guid, performance.now());
+    }
+  }
+  __name(handle, "handle");
+  function closeList(reg) {
+    const list = reg.list;
+    reg.list = null;
+    try {
+      list?.dropdown.destroy();
+    } catch {
+    }
+  }
+  __name(closeList, "closeList");
+  function pick(list, cmd, snap) {
+    const reg = registry();
+    if (reg.list !== list) return Promise.resolve();
+    closeList(reg);
+    return Promise.resolve().then(async () => {
+      const copy = cmd.copy;
+      const fresh = copy && await copy.data.getLineItem(snap.guid);
+      if (!copy || !fresh || fresh.record?.guid !== snap.recordGuid) return;
+      if (reg.commands.get(cmd.name)?.copy !== copy || !live(reg, copy, list.copy)) return;
+      await copy.write(snap.guid, `!${cmd.name}`, snap.segments);
+    }).catch(() => {
+    });
+  }
+  __name(pick, "pick");
+  function openList(reg, line, copy) {
+    const commands = [...reg.commands.values()].filter((c) => live(reg, c.copy, copy));
+    const owner = live(reg, copy, copy) ? copy : reg.copies.get(copy.plugin);
+    if (!commands.length || !owner || !live(reg, owner, copy)) return;
+    const attachedTo = owner.ui.getActivePanel()?.getElement();
+    if (!attachedTo) return;
+    closeList(reg);
+    const snap = { guid: line.guid, recordGuid: line.record?.guid, segments: JSON.parse(JSON.stringify(line.segments)) };
+    const list = { dropdown: (
+      /** @type {any} */
+      null
+    ), copy: owner };
+    list.dropdown = owner.ui.createDropdown({
+      attachedTo,
+      options: commands.map((c) => ({ label: `!${c.name}: ${c.description}`, onSelected: /* @__PURE__ */ __name(() => pick(list, c, snap), "onSelected") }))
+    });
+    reg.list = list;
+  }
+  __name(openList, "openList");
+  async function act(ev, line, copy) {
+    const reg = registry();
+    if (!line) return;
+    if (ev.recordGuid && line.record?.guid !== ev.recordGuid) return;
+    const cmd = parse(line.segments);
+    if (!cmd) return;
+    if (!cmd.name) {
+      openList(reg, line, copy);
+      return;
+    }
+    const c = reg.commands.get(cmd.name);
+    if (c && live(reg, c.copy, copy)) await c.run(cmd.args, line);
+  }
+  __name(act, "act");
+  function claims(segments, copy) {
+    const reg = registry();
+    const cmd = parse(segments);
+    return Boolean(cmd?.name && live(reg, reg.commands.get(cmd.name)?.copy, copy));
+  }
+  __name(claims, "claims");
+  function register(copy, cmd) {
+    const reg = registry();
+    if (!live(reg, copy, copy)) return false;
+    const { name, description, run } = cmd ?? {};
+    if (typeof name !== "string" || !NAME.test(name) || typeof run !== "function") return false;
+    const held = reg.commands.get(name)?.copy;
+    if (held && held.plugin !== copy.plugin && live(reg, held, copy)) return false;
+    reg.commands.set(name, { name, description, run, copy });
+    return true;
+  }
+  __name(register, "register");
+  function leave(copy) {
+    const reg = registry();
+    for (const [name, c] of reg.commands) if (c.copy === copy) reg.commands.delete(name);
+    if (reg.list?.copy === copy) closeList(reg);
+  }
+  __name(leave, "leave");
+  function createLineCommands({ events, ui, data, plugin, workspace, write, isHidden }) {
+    const HANDLER = { version: VERSION, handle, act, claims, register, leave };
+    const me = { plugin, workspace, data, ui, write, isHidden, handler: HANDLER, gone: false, off };
+    let id = events.on("lineitem.created", async (ev) => {
+      try {
+        await reg.handler?.handle(ev, me);
+      } catch {
+      }
+    }, { collection: "*" });
+    const g = (
+      /** @type {any} */
+      globalThis
+    );
+    const reg = g[Symbol.for("thymer.lineCommands")] ??= {};
+    reg.commands ??= /* @__PURE__ */ new Map();
+    reg.copies ??= /* @__PURE__ */ new Map();
+    reg.claimed ??= /* @__PURE__ */ new Map();
+    reg.handler ??= null;
+    reg.list ??= null;
+    function elect() {
+      let best = null;
+      for (const c of reg.copies.values())
+        if (c.workspace === workspace && (!best || c.handler.version >= best.version)) best = c.handler;
+      reg.handler = best;
+    }
+    __name(elect, "elect");
+    function off() {
+      me.gone = true;
+      if (id !== null) try {
+        events.off(id);
+        id = null;
+      } catch {
+      }
+      try {
+        reg.handler?.leave(me);
+      } catch {
+      }
+      if (reg.copies.get(plugin) === me) reg.copies.delete(plugin);
+      elect();
+    }
+    __name(off, "off");
+    const prev = reg.copies.get(plugin);
+    if (prev) try {
+      prev.off();
+    } catch {
+    }
+    reg.copies.delete(plugin);
+    reg.copies.set(plugin, me);
+    elect();
+    return {
+      register(cmd) {
+        try {
+          return !me.gone && reg.handler?.register(me, cmd) === true;
+        } catch {
+          return false;
+        }
+      },
+      claimsLine(segments) {
+        try {
+          return !me.gone && reg.handler?.claims(segments, me) === true;
+        } catch {
+          return false;
+        }
+      },
+      off
+    };
+  }
+  __name(createLineCommands, "createLineCommands");
+
   // src/panel.css
   var panel_default = ".dg-panel {\n  display: flex;\n  flex-direction: row;\n  gap: 12px;\n  align-items: flex-start;\n}\n\n.dg-col {\n  flex: 1 1 0;\n  min-width: 0;\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n}\n\n.dg-editor {\n  width: 100%;\n  min-height: 220px;\n  box-sizing: border-box;\n  font-family: monospace;\n}\n\n.dg-buttons {\n  display: flex;\n  gap: 8px;\n  align-items: center;\n}\n\n.dg-preview-box img {\n  max-width: 100%;\n  height: auto;\n  display: block;\n  background: #fff;\n}\n\n.dg-error {\n  color: #b00020;\n  white-space: pre-wrap;\n}\n\n.dg-warn {\n  color: #8a6d00;\n  white-space: pre-wrap;\n}\n\n.dg-consent {\n  border: 1px solid currentColor;\n  padding: 8px;\n  display: flex;\n  gap: 8px;\n  align-items: center;\n}\n\n/* display:flex above would otherwise beat the hidden attribute. */\n.dg-consent[hidden] {\n  display: none;\n}\n\n@media (max-width: 600px) {\n  .dg-panel {\n    flex-direction: column;\n  }\n}";
 
@@ -83,7 +296,7 @@ var plugins = (() => {
     return segmentText(line.segments).text?.trim().toLowerCase() ?? "";
   }
   __name(firstLineText, "firstLineText");
-  function parse(text) {
+  function parse2(text) {
     const lines = normalize(text).split("\n");
     const type = lines[0].trim().toLowerCase();
     if (!TYPES.includes(type)) return null;
@@ -91,7 +304,7 @@ var plugins = (() => {
     if (!body.trim()) return null;
     return { type, body };
   }
-  __name(parse, "parse");
+  __name(parse2, "parse");
   function linesFromBlock(block) {
     const emitted = [];
     const walk = /* @__PURE__ */ __name((item, depth) => {
@@ -306,16 +519,18 @@ ${detail}` : ""}`);
     await setProps(artifact, { "dg-hash": sourceHash });
   }
   __name(updatePicture, "updatePicture");
-  function saveDiagram(record, artifact, type, html, code, hash2, { expect, afterGuid } = {}) {
+  function saveDiagram(record, artifact, type, html, code, hash2, { expect, afterGuid, parentGuid } = {}) {
     const save = /* @__PURE__ */ __name(async () => {
       if (!artifact) {
-        const line = afterGuid && (await record.getLineItems(false)).find((item) => item.guid === afterGuid);
-        const [parent, after] = line ? await placeAfter(record, line) : [null, null];
+        const items = afterGuid || parentGuid ? await record.getLineItems(false) : [];
+        const line = afterGuid && items.find((item) => item.guid === afterGuid);
+        const owner = parentGuid && items.find((item) => item.guid === parentGuid);
+        const [parent, after] = line ? await placeAfter(record, line) : [owner || null, null];
         return createTagged(record, parent, after, { title: type, html }, { "dg-code": code, "dg-hash": hash2 });
       }
       if (typeof expect === "string") {
-        const live = (await record.getLineItems(false)).find((item) => item.guid === artifact.guid);
-        if (codeOf(live) !== expect) {
+        const live2 = (await record.getLineItems(false)).find((item) => item.guid === artifact.guid);
+        if (codeOf(live2) !== expect) {
           throw Object.assign(new Error("diagram changed while drawing"), { conflict: true });
         }
       }
@@ -327,21 +542,21 @@ ${detail}` : ""}`);
   __name(saveDiagram, "saveDiagram");
   function adopt(record, block, existing, type, html, code, sourceHash) {
     const liveBlock = /* @__PURE__ */ __name(async () => {
-      const live = (await record.getLineItems(false)).find((item) => item.guid === block.guid);
-      if (live) await live.getTreeContext();
-      return live;
+      const live2 = (await record.getLineItems(false)).find((item) => item.guid === block.guid);
+      if (live2) await live2.getTreeContext();
+      return live2;
     }, "liveBlock");
-    const unchanged = /* @__PURE__ */ __name(async (live) => {
-      const { text } = linesFromBlock(live);
+    const unchanged = /* @__PURE__ */ __name(async (live2) => {
+      const { text } = linesFromBlock(live2);
       return text !== null && await hash(text) === sourceHash;
     }, "unchanged");
     const run = /* @__PURE__ */ __name(async () => {
-      const live = await liveBlock();
-      if (!live) return existing;
+      const live2 = await liveBlock();
+      if (!live2) return existing;
       if (isCode(existing ?? {})) {
-        const { text } = linesFromBlock(live);
+        const { text } = linesFromBlock(live2);
         if (text !== null && await hash(text) === await hash(codeOf(existing))) {
-          await removeBlock(live);
+          await removeBlock(live2);
           await setProps(existing, { "dg-src": null }).catch(() => {
           });
         } else {
@@ -349,7 +564,7 @@ ${detail}` : ""}`);
         }
         return existing;
       }
-      if (!await unchanged(live)) throw new Error("block changed while drawing");
+      if (!await unchanged(live2)) throw new Error("block changed while drawing");
       const tags = { "dg-code": code, "dg-hash": sourceHash, "dg-src": block.guid };
       let artifact = existing;
       if (existing && html) {
@@ -405,7 +620,7 @@ ${detail}` : ""}`);
         }
         const { text, error } = linesFromBlock(block);
         if (error) throw new Error(error);
-        const parsed = parse(text);
+        const parsed = parse2(text);
         if (!parsed) {
           unchanged += 1;
           continue;
@@ -427,7 +642,7 @@ ${detail}` : ""}`);
           unchanged += 1;
           continue;
         }
-        const parsed = parse(code);
+        const parsed = parse2(code);
         if (!parsed) throw new Error("A diagram has no type line or no body");
         renders.push({ artifact, type: parsed.type, body: parsed.body, code, hash: sourceHash });
       } catch (err) {
@@ -582,6 +797,8 @@ First error: ${firstError}`;
     root.replaceChildren(statusEl, consentBanner, promptBar, errorEl, panelDiv);
     let record = state.activeRecord;
     const krokiUrl = state.krokiUrl;
+    let newDiagram = state.newDiagram ?? null;
+    state.newDiagram = null;
     let artifacts = [];
     let currentIndex = -1;
     let currentArtifact = null;
@@ -681,7 +898,7 @@ First error: ${firstError}`;
       previewBox.replaceChildren(img);
     }, "showSvg");
     async function doRender() {
-      const parsed = parse(textarea.value);
+      const parsed = parse2(textarea.value);
       if (!parsed) {
         clearPreview();
         return;
@@ -727,15 +944,15 @@ First error: ${firstError}`;
       select.value = String(index);
       if (index >= 0) currentArtifact = artifacts[index] ?? null;
       setEditingEnabled(false);
-      let live;
+      let live2;
       let failure = "";
       try {
-        live = currentArtifact && await findLive(currentArtifact.guid);
+        live2 = currentArtifact && await findLive(currentArtifact.guid);
       } catch (err) {
         failure = err.message;
       }
       if (view !== mine) return;
-      if (!live) {
+      if (!live2) {
         setEditor("", null);
         showError(failure || "The diagram was deleted on the page.");
         setEditingEnabled(false);
@@ -743,8 +960,8 @@ First error: ${firstError}`;
         updateSwitchState();
         return;
       }
-      currentArtifact = live;
-      const text = codeOf(live);
+      currentArtifact = live2;
+      const text = codeOf(live2);
       clearError();
       setEditor(text, text);
       setEditingEnabled(true);
@@ -752,7 +969,7 @@ First error: ${firstError}`;
       if (autoBox.checked && granted()) await doRender();
     }
     __name(loadIndex, "loadIndex");
-    function enterAuthoring() {
+    function enterAuthoring(text = STARTER) {
       view += 1;
       abortInflight();
       clearTimeout(debounceTimer);
@@ -762,7 +979,7 @@ First error: ${firstError}`;
       currentArtifact = null;
       currentIndex = -1;
       select.value = "";
-      setEditor(STARTER, null);
+      setEditor(text, null);
       clearError();
       setEditingEnabled(true);
       updateSwitchState();
@@ -808,7 +1025,11 @@ First error: ${firstError}`;
       loadFailed = false;
       const usable = artifacts.length > 0;
       select.disabled = !usable;
-      if (usable) {
+      if (newDiagram) {
+        ({ afterGuid: caretGuid = null, parentGuid: anchorParent = null } = newDiagram);
+        enterAuthoring(newDiagram.text);
+        newDiagram = null;
+      } else if (usable) {
         await loadIndex(0);
       } else {
         enterAuthoring();
@@ -820,7 +1041,7 @@ First error: ${firstError}`;
       if (saving) return;
       promptBar.hidden = true;
       const text = textarea.value;
-      const parsed = parse(text);
+      const parsed = parse2(text);
       if (!parsed) {
         showError("Add a Kroki type and diagram text before saving.");
         return;
@@ -841,10 +1062,10 @@ First error: ${firstError}`;
         askAgain();
         return;
       }
-      let live = null;
+      let live2 = null;
       if (currentArtifact) {
-        live = await findLive(currentArtifact.guid);
-        if (!live) {
+        live2 = await findLive(currentArtifact.guid);
+        if (!live2) {
           showPrompt(
             "The diagram was deleted on the page.",
             "Create new",
@@ -880,7 +1101,7 @@ First error: ${firstError}`;
       }
       let saved;
       try {
-        saved = await saveDiagram(record, live, parsed.type, size.html, text, sourceHash, { afterGuid: caretGuid, ...overwrite ? {} : { expect: openText } });
+        saved = await saveDiagram(record, live2, parsed.type, size.html, text, sourceHash, { afterGuid: caretGuid, parentGuid: anchorParent, ...overwrite ? {} : { expect: openText } });
       } catch (err) {
         if (err.conflict) {
           showPrompt(
@@ -893,14 +1114,14 @@ First error: ${firstError}`;
           return;
         }
         showError(err.message);
-        const stored = live && await findLive(live.guid).catch(() => null);
+        const stored = live2 && await findLive(live2.guid).catch(() => null);
         if (codeOf(stored) === text) openText = text;
         return;
       }
       loadedText = text;
       openText = text;
-      if (live) {
-        currentArtifact = live;
+      if (live2) {
+        currentArtifact = live2;
         const option = select.children[currentIndex];
         if (option) option.textContent = `#${currentIndex + 1} ${typeOf(text)}`;
       } else {
@@ -959,6 +1180,7 @@ First error: ${firstError}`;
       if (dirty()) select.value = String(currentIndex);
     });
     let caretGuid = null;
+    let anchorParent = null;
     const remember = /* @__PURE__ */ __name((line) => {
       if (line && !root.contains(line)) caretGuid = line.getAttribute("data-guid");
     }, "remember");
@@ -1043,19 +1265,107 @@ First error: ${firstError}`;
           await drawPage(record, state.krokiUrl, this.ui, consentFn);
         }, "onSelected")
       });
+      const openEditor = /* @__PURE__ */ __name(async (record, newDiagram = null) => {
+        refreshConfig();
+        state.activeRecord = record;
+        state.newDiagram = newDiagram;
+        try {
+          const panel = await this.ui.createPanel() ?? this.ui.getActivePanel();
+          if (!panel) state.newDiagram = null;
+          else panel.navigateToCustomType("diagram-editor");
+        } catch (error) {
+          state.newDiagram = null;
+          throw error;
+        }
+      }, "openEditor");
       this.ui.addCommandPaletteCommand({
         label: "Edit diagrams on this page",
         icon: "ti-edit",
         onSelected: /* @__PURE__ */ __name(async () => {
-          refreshConfig();
           const record = activeRecord();
           if (!record) return;
-          state.activeRecord = record;
-          const panel = await this.ui.createPanel() ?? this.ui.getActivePanel();
-          if (panel) panel.navigateToCustomType("diagram-editor");
+          await openEditor(record);
         }, "onSelected")
       });
       this.ui.registerCustomPanelType("diagram-editor", (panel) => mountPanel(panel, state));
+      const toast = /* @__PURE__ */ __name((message) => this.ui.addToaster({ title: TITLE, message, dismissible: true }), "toast");
+      const write = /* @__PURE__ */ __name(async (lineGuid, text, expected) => {
+        if (this.unloaded) return false;
+        try {
+          const live2 = await this.data.getLineItem(lineGuid);
+          if (!live2 || live2.type !== "text") return false;
+          if (expected && JSON.stringify(live2.segments) !== JSON.stringify(expected)) return false;
+          return Boolean(await live2.setSegments(text ? [{ type: "text", text }] : []));
+        } catch {
+          return false;
+        }
+      }, "write");
+      const consume = /* @__PURE__ */ __name(async (line) => {
+        const stop = /* @__PURE__ */ __name(() => {
+          toast("The line changed; run the command again.");
+          return null;
+        }, "stop");
+        try {
+          const seen = JSON.stringify(line.segments);
+          const { record } = line;
+          const items = await record.getLineItems(false);
+          if (items.some((item) => item.parent_guid === line.guid)) {
+            return await write(line.guid, "", JSON.parse(seen)) ? { afterGuid: line.guid } : stop();
+          }
+          const top = !line.parent_guid || line.parent_guid === record.guid;
+          const siblings = items.filter((item) => top ? !item.parent_guid || item.parent_guid === record.guid : item.parent_guid === line.parent_guid);
+          const at = siblings.findIndex((item) => item.guid === line.guid);
+          if (at < 0) return stop();
+          const anchor = at > 0 ? { afterGuid: siblings[at - 1].guid } : { parentGuid: top ? null : line.parent_guid };
+          const live2 = await this.data.getLineItem(line.guid);
+          if (this.unloaded || !live2 || JSON.stringify(live2.segments) !== seen) return stop();
+          return await live2.delete() ? anchor : stop();
+        } catch {
+          return stop();
+        }
+      }, "consume");
+      const lineCommands = createLineCommands({
+        events: this.events,
+        ui: this.ui,
+        data: this.data,
+        plugin: this.getGuid(),
+        workspace: this.getWorkspaceGuid(),
+        write
+      });
+      this.lineCommands = lineCommands;
+      const register2 = /* @__PURE__ */ __name((name, description, run) => {
+        if (!lineCommands.register({ name, description, run })) toast(`!${name} could not be registered.`);
+      }, "register");
+      register2("diagram", "edit a new diagram (!diagram [type])", async (args, line) => {
+        if (this.unloaded) return;
+        const type = args.trim().toLowerCase();
+        if (type && !TYPES.includes(type)) {
+          toast(`Unknown diagram type "${type}". Use !diagram or !diagram <type>, for example !diagram mermaid.`);
+          return;
+        }
+        const anchor = await consume(line);
+        if (!anchor || this.unloaded) return;
+        try {
+          await openEditor(line.record, { text: type ? `${type}
+` : STARTER, ...anchor });
+        } catch (err) {
+          toast(`Could not open the diagram editor: ${err.message}`);
+        }
+      });
+      register2("diagram-draw", "draw the diagrams of this page", async (_args, line) => {
+        if (this.unloaded) return;
+        if (!await consume(line) || this.unloaded) return;
+        refreshConfig();
+        try {
+          await drawPage(line.record, state.krokiUrl, this.ui, consentFn);
+        } catch (err) {
+          toast(`Draw failed: ${err.message}`);
+        }
+      });
+    }
+    onUnload() {
+      this.unloaded = true;
+      this.lineCommands?.off();
     }
   };
   return __toCommonJS(plugin_exports);

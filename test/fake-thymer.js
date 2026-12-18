@@ -51,7 +51,7 @@ export function makeRecord(items = []) {
 
 export function makeItem(guid, type, { segments = [], props = null, parent_guid = null, style = null, record }) {
   const item = {
-    guid, type, segments, props, parent_guid,
+    guid, type, segments, props, parent_guid, record,
     children: null,
     _treeLoaded: false,
     getBlockStyle: () => style,
@@ -164,4 +164,63 @@ export function makeEvents() {
       for (const entry of [...handlers.values()]) if (entry.name === name) entry.cb(event);
     },
   };
+}
+
+// data.getLineItem over the given records: the live item, or null when no record holds it.
+export function makeData(...records) {
+  return {
+    async getLineItem(guid) {
+      for (const record of records) {
+        const hit = record.items.find((item) => item.guid === guid);
+        if (hit) return hit;
+      }
+      return null;
+    },
+  };
+}
+
+// --- Minimal DOM fake (panel and plugin tests) ---
+
+export function makeEl(tag) {
+  const node = {
+    tagName: tag,
+    children: [],
+    className: '',
+    hidden: false,
+    disabled: false,
+    checked: false,
+    value: '',
+    textContent: '',
+    src: '',
+    isConnected: true,
+    _listeners: {},
+    appendChild(child) { node.children.push(child); return child; },
+    contains(other) { return other === node || node.children.some((c) => c.contains?.(other)); },
+    prepend(child) { node.children.unshift(child); },
+    replaceChildren(...children) { node.children = children; },
+    addEventListener(type, fn) { (node._listeners[type] ??= []).push(fn); },
+  };
+  return node;
+}
+
+export const fire = (node, type) => {
+  for (const fn of node._listeners[type] ?? []) fn({ type, target: node });
+};
+
+export function findByClass(root, cls) {
+  if (root.className.split(' ').includes(cls)) return root;
+  for (const child of root.children) {
+    const hit = findByClass(child, cls);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+export function findByText(root, tag, text) {
+  if (root.tagName === tag && root.textContent === text) return root;
+  for (const child of root.children) {
+    const hit = findByText(child, tag, text);
+    if (hit) return hit;
+  }
+  return null;
 }

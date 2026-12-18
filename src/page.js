@@ -94,12 +94,14 @@ async function updatePicture(artifact, type, html, props, sourceHash) {
 // Saves a v2 artifact: code first with a null hash, so any later failure leaves the
 // user's code stored and the picture marked outdated. expect (a string) turns a
 // changed live dg-code into an error with err.conflict = true. A new diagram goes after the
-// line afterGuid names (top of the page when that line is not on the page).
-export function saveDiagram(record, artifact, type, html, code, hash, { expect, afterGuid } = {}) {
+// line afterGuid names; else first under the line parentGuid names; else at the top of the page.
+export function saveDiagram(record, artifact, type, html, code, hash, { expect, afterGuid, parentGuid } = {}) {
   const save = async () => {
     if (!artifact) {
-      const line = afterGuid && (await record.getLineItems(false)).find((item) => item.guid === afterGuid);
-      const [parent, after] = line ? await placeAfter(record, line) : [null, null];
+      const items = afterGuid || parentGuid ? await record.getLineItems(false) : [];
+      const line = afterGuid && items.find((item) => item.guid === afterGuid);
+      const owner = parentGuid && items.find((item) => item.guid === parentGuid);
+      const [parent, after] = line ? await placeAfter(record, line) : [owner || null, null];
       return createTagged(record, parent, after, { title: type, html }, { 'dg-code': code, 'dg-hash': hash });
     }
     if (typeof expect === 'string') {

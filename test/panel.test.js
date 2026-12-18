@@ -4,53 +4,8 @@ import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { mountPanel } from '../src/panel.js';
 import { svgDataUri, hash } from '../src/source.js';
-import { makeRecord, makeItem, makeBlock, makeDiagram, makeUi, makeEvents, textSegs } from './fake-thymer.js';
+import { makeRecord, makeItem, makeBlock, makeDiagram, makeUi, makeEvents, textSegs, makeEl, fire, findByClass, findByText } from './fake-thymer.js';
 
-// --- Minimal DOM fake -------------------------------------------------------
-
-function makeEl(tag) {
-  const node = {
-    tagName: tag,
-    children: [],
-    className: '',
-    hidden: false,
-    disabled: false,
-    checked: false,
-    value: '',
-    textContent: '',
-    src: '',
-    isConnected: true,
-    _listeners: {},
-    appendChild(child) { node.children.push(child); return child; },
-    contains(other) { return other === node || node.children.some((c) => c.contains?.(other)); },
-    prepend(child) { node.children.unshift(child); },
-    replaceChildren(...children) { node.children = children; },
-    addEventListener(type, fn) { (node._listeners[type] ??= []).push(fn); },
-  };
-  return node;
-}
-
-const fire = (node, type) => {
-  for (const fn of node._listeners[type] ?? []) fn({ type, target: node });
-};
-
-function findByClass(root, cls) {
-  if (root.className.split(' ').includes(cls)) return root;
-  for (const child of root.children) {
-    const hit = findByClass(child, cls);
-    if (hit) return hit;
-  }
-  return null;
-}
-
-function findByText(root, tag, text) {
-  if (root.tagName === tag && root.textContent === text) return root;
-  for (const child of root.children) {
-    const hit = findByText(child, tag, text);
-    if (hit) return hit;
-  }
-  return null;
-}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // Let mountPanel's async diagram loading and crypto digests settle.
@@ -113,7 +68,7 @@ afterEach(() => {
   globalThis.fetch = originals.fetch;
 });
 
-function setup({ krokiUrl = 'https://kroki.io', record, consent } = {}) {
+function setup({ krokiUrl = 'https://kroki.io', record, consent, newDiagram } = {}) {
   if (consent) store.set(`dg-consent:${new URL(krokiUrl).origin}`, '1');
   const events = makeEvents();
   const ui = makeUi();
@@ -122,7 +77,7 @@ function setup({ krokiUrl = 'https://kroki.io', record, consent } = {}) {
     getElement: () => dom,
     setTitle(title) { this.titles.push(title); },
   };
-  const state = { activeRecord: record ?? null, krokiUrl, ui, events, consentMemory: new Set() };
+  const state = { activeRecord: record ?? null, krokiUrl, ui, events, consentMemory: new Set(), ...(newDiagram ? { newDiagram } : {}) };
   mountPanel(panel, state);
   mounted.push({ events, panel });
   return { panel, state, events, ui };
@@ -1671,13 +1626,16 @@ test('a panel mounted before any command uses the configured server', async (t) 
       : next(url, context)),
   });
   globalThis.AppPlugin = class {};
-  t.after(() => { delete globalThis.AppPlugin; });
+  t.after(() => { delete globalThis.AppPlugin; delete globalThis[Symbol.for('thymer.lineCommands')]; });
   const { Plugin } = await import('../src/plugin.js');
   const plugin = new Plugin();
   const ui = makeUi();
   ui.addCommandPaletteCommand = () => {};
   plugin.ui = ui;
   plugin.events = makeEvents();
+  plugin.data = {};
+  plugin.getGuid = () => 'p1';
+  plugin.getWorkspaceGuid = () => 'w1';
   plugin.getConfiguration = () => ({ custom: { krokiUrl: 'http://kroki.example' } });
   plugin.onLoad();
   ui.panelTypes['diagram-editor']({ getElement: () => dom, setTitle() {} });
@@ -1697,4 +1655,81 @@ test('a Save that stops at consent drops the earlier error', async () => {
   fire(saveBtn, 'click');
   await settle();
   assert.match(grab().error.textContent, /Kroki server must use https/);
+});
+
+// --- A diagram opened by a line command (state.newDiagram) ---
+
+test('a new diagram from a line command opens in authoring mode with its text and renders nothing', async () => {
+  const record = makeRecord();
+  diagram(record, ['mermaid', 'graph TD']);
+  const { state } = setup({ record, consent: true, newDiagram: { text: 'dot\n' } });
+  await settle();
+
+  const { textarea, saveBtn, select } = grab();
+  assert.equal(textarea.value, 'dot\n');
+  assert.equal(saveBtn.disabled, false);
+  assert.equal(select.value, '', 'no listed diagram is selected');
+  assert.equal(select.children.length, 1, 'the page diagrams stay listed');
+  assert.equal(fetches.length, 0, 'no Kroki request before the user acts');
+  assert.equal(state.newDiagram, null, 'taken once');
+});
+
+test('a new diagram on an empty page shows the given text and a clean editor', async () => {
+  const record = makeRecord();
+  setup({ record, newDiagram: { text: 'mermaid\n' } });
+  await settle();
+  assert.equal(grab().textarea.value, 'mermaid\n');
+  assert.equal(grab().promptBar.hidden, true, 'the given text is the clean state: New diagram asks nothing');
+});
+
+test('a failed list read keeps the error path and shows no new diagram text', async () => {
+  const record = makeRecord();
+  record.getLineItems = async () => { throw new Error('list failed'); };
+  setup({ record, newDiagram: { text: 'mermaid\n' } });
+  await settle();
+  const { error, textarea } = grab();
+  assert.equal(error.hidden, false);
+  assert.match(error.textContent, /list failed/);
+  assert.equal(textarea.value, '');
+});
+
+test('Save of a command diagram goes after its afterGuid, not after the caret that the panel saw at mount', async () => {
+  const record = makeRecord();
+  const lines = ['l1', 'l2', 'l3'].map((g) => makeItem(g, 'text', { segments: textSegs(g), record }));
+  record.items.push(...lines);
+  caretLine = noteLine('l3'); // the caret line when the panel opens
+  setup({ record, consent: true, newDiagram: { text: 'mermaid\ngraph LR\n  A --> B', afterGuid: 'l1' } });
+  await settle();
+
+  fire(grab().saveBtn, 'click');
+  await settle();
+  assert.equal(record.items.indexOf(artifacts(record)[0]), record.items.indexOf(lines[0]) + 1);
+});
+
+test('Save of a command diagram with a parentGuid goes first under that parent', async () => {
+  const record = makeRecord();
+  const parent = makeItem('p', 'text', { segments: textSegs('p'), record });
+  const child = makeItem('c', 'text', { segments: textSegs('c'), parent_guid: 'p', record });
+  record.items.push(parent, child);
+  setup({ record, consent: true, newDiagram: { text: 'mermaid\ngraph LR\n  A --> B', parentGuid: 'p' } });
+  await settle();
+
+  fire(grab().saveBtn, 'click');
+  await settle();
+  const art = artifacts(record)[0];
+  assert.equal(art.parent_guid, 'p');
+  assert.equal(record.items.indexOf(art), record.items.indexOf(parent) + 1);
+});
+
+test('a note line the user points at after the panel opens still wins over the command anchor', async () => {
+  const record = makeRecord();
+  const lines = ['l1', 'l2'].map((g) => makeItem(g, 'text', { segments: textSegs(g), record }));
+  record.items.push(...lines);
+  setup({ record, consent: true, newDiagram: { text: 'mermaid\ngraph LR\n  A --> B', afterGuid: 'l1' } });
+  await settle();
+
+  caretIn('l2');
+  fire(grab().saveBtn, 'click');
+  await settle();
+  assert.equal(record.items.indexOf(artifacts(record)[0]), record.items.indexOf(lines[1]) + 1);
 });
