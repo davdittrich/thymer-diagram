@@ -241,11 +241,16 @@ try {
   check('draw command creates an artifact that holds the source', drawn !== null, drawn ? `dg-hash ${drawn.hash}` : 'no artifact appeared');
   check('artifact dg-hash matches the normalized source hash', drawn?.hash === EXPECTED_HASH, `${drawn?.hash} vs ${EXPECTED_HASH}`);
   check('artifact dg-code is the exact source', drawn?.code === SOURCE.join('\n'), JSON.stringify(drawn?.code));
-  const afterDraw = JSON.parse(await ev(`(async()=>{const rec=window.__dg.data.getRecord(window.__rec);const all=await rec.getLineItems(false);
+  // The block is deleted after the artifact gets its source, and Thymer redraws the page later still.
+  let afterDraw;
+  await poll(async () => {
+    afterDraw = JSON.parse(await ev(`(async()=>{const rec=window.__dg.data.getRecord(window.__rec);const all=await rec.getLineItems(false);
    return JSON.stringify({blockLeft:all.some(i=>i.guid===window.__blk),codeArtifacts:all.filter(i=>i.type==='artifact'&&typeof i.props?.['dg-code']==='string').length,
     sourceInPageText:document.body.innerText.includes('flowchart TD'),
     // Positive control: the probe must see a string that is on the page, or its absence proves nothing.
     knownInPageText:document.body.innerText.includes('AAA-order')})})()`));
+    return !afterDraw.blockLeft && !afterDraw.sourceInPageText;
+  });
   check('draw deleted the code block and left one artifact line', !afterDraw.blockLeft && afterDraw.codeArtifacts === 1, JSON.stringify(afterDraw));
   check('the page text probe sees a known page string (positive control)', afterDraw.knownInPageText, JSON.stringify(afterDraw));
   check('the source is not part of the page text', afterDraw.knownInPageText && !afterDraw.sourceInPageText);
