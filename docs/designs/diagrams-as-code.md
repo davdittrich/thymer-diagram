@@ -733,8 +733,9 @@ dependencies.
   `overLimit === true`), and calls `savePicture`.
   The panel keeps the in-memory text buffer and old picture if `writeBlock` or
   rendering fails.
-  In `panel.css`, desktop uses a side-by-side flex layout and `@media
-  (max-width: 600px)` stacks the preview below `<textarea class="dg-editor">`.
+  In `panel.css`, the source and the preview are two equal flex columns with a
+  200px basis. They wrap, so a narrow panel stacks the preview below
+  `<textarea class="dg-editor">` whatever the window width.
 
 #### 10. Unit Tests (Create)
 

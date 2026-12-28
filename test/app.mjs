@@ -363,6 +363,15 @@ try {
   // A narrow window shows one panel at a time, which would hide the note: widen it for this step.
   await t.cdp.Emulation.setDeviceMetricsOverride({ width: 1800, height: 1000, deviceScaleFactor: 1, mobile: false });
   await sleep(1500);
+  // Measured in one call per picture: a late auto-preview would replace the test picture.
+  for (const [name, width] of [['wide', 1400], ['narrow', 180]]) {
+    const layout = JSON.parse(await ev(`(async()=>{${SHADOW_FIND} const img=document.createElement('img');img.className='dg-preview';
+     img.src='data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="240"/>');await img.decode();
+     find(document,'.dg-preview-box').replaceChildren(img);const w=(s)=>Math.round(find(document,s).getBoundingClientRect().width);
+     return JSON.stringify({window:innerWidth,panel:w('.dg-panel'),editor:w('.dg-editor'),preview:w('.dg-preview')})})()`));
+    check(`a ${name} picture leaves the source editor at least 40% of the panel`,
+      layout.editor >= 0.4 * layout.panel && layout.preview > 0, JSON.stringify(layout));
+  }
   const known = await ev(`(async()=>{const rec=window.__dg.data.getRecord(window.__rec);
    const items=await rec.getLineItems(false);let after=items.filter(i=>!i.parent_guid||i.parent_guid===rec.guid).pop();const guids=[];
    for(const text of ['CARET-A','CARET-B','CARET-C']){const l=await rec.createLineItem(null,after,'text',[{type:'text',text}],null);guids.push(l.guid);after=l}
